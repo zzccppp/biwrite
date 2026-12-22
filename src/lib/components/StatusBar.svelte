@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { t } from "../i18n.svelte";
+  import { count, t } from "../i18n.svelte";
   import type { Session } from "../session.svelte";
+  import type { WordCount } from "../wordCount";
 
   interface Props {
     session: Session;
+    /** Mode-aware word count of the active editor document. */
+    wordCount: WordCount;
+    /** Word count of the current editor selection, or null when collapsed. */
+    selectionCount: WordCount | null;
     /** Squeezes running in the background ("Squeezing 1/6"), and the
      * providers they squeeze. */
     squeezing: { text: string; title: string } | null;
@@ -15,7 +20,26 @@
     ondismisserror: () => void;
   }
 
-  let { session, squeezing, provider, update, onupdate, ondismisserror }: Props = $props();
+  let { session, wordCount, selectionCount, squeezing, provider, update, onupdate, ondismisserror }: Props = $props();
+
+  let wcOpen = $state(false);
+  let wcHost = $state<HTMLElement>();
+
+  $effect(() => {
+    if (!wcOpen) return;
+    const click = (e: MouseEvent) => {
+      if (wcHost && !wcHost.contains(e.target as Node)) wcOpen = false;
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") wcOpen = false;
+    };
+    window.addEventListener("mousedown", click, true);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("mousedown", click, true);
+      window.removeEventListener("keydown", key, true);
+    };
+  });
 
   function compact(n: number): string {
     if (n < 1000) return String(n);
@@ -23,8 +47,27 @@
     return `${(n / 1_000_000).toFixed(1)}M`;
   }
 
+  function fmt(n: number): string {
+    return n.toLocaleString("en-US");
+  }
+
   const eol = $derived(session.lineEnding.toUpperCase());
   const c = $derived(session.counts);
+  const wcScope = $derived(
+    session.mode === "latex"
+      ? t("status.wc.scope.latex")
+      : session.mode === "markdown"
+        ? t("status.wc.scope.markdown")
+        : t("status.wc.scope.plain"),
+  );
+  const wcNote = $derived(
+    session.mode === "latex"
+      ? t("status.wc.note.latex")
+      : session.mode === "markdown"
+        ? t("status.wc.note.markdown")
+        : t("status.wc.note.plain"),
+  );
+  const wcRawLabel = $derived(session.mode === "plain" ? t("status.wc.rawCharsPlain") : t("status.wc.rawChars"));
 </script>
 
 <footer class="status">
@@ -34,6 +77,70 @@
     <span class="smallcaps">{session.mode}</span>
     <span class="dot">·</span>
     <span class="smallcaps">{eol}</span>
+    <span class="dot">·</span>
+    <div class="wc-host" bind:this={wcHost}>
+      <button
+        class="wc-trigger"
+        class:on={wcOpen}
+        onclick={() => (wcOpen = !wcOpen)}
+        aria-haspopup="dialog"
+        aria-expanded={wcOpen}
+        title="{t('status.wordCount')} · {wcScope}"
+      >
+        {#if selectionCount}
+          {t("status.wordsSelected", { selected: fmt(selectionCount.words), total: fmt(wordCount.words) })}
+        {:else}
+          {count(wordCount.words, "status.word.one", "status.word.many", { n: fmt(wordCount.words) })}
+        {/if}
+      </button>
+      {#if wcOpen}
+        <div class="wc-pop" role="dialog" aria-label={t("status.wordCount")}>
+          <div class="wc-head">
+            <span class="wc-title">{t("status.wordCount")}</span>
+            <span class="wc-scope smallcaps">{wcScope}</span>
+          </div>
+          <table class="wc-table">
+            {#if selectionCount}
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>{t("status.wc.selection")}</th>
+                  <th>{t("status.wc.document")}</th>
+                </tr>
+              </thead>
+            {/if}
+            <tbody>
+              <tr class="total">
+                <td>{t("status.wc.words")}</td>
+                {#if selectionCount}<td class="num">{fmt(selectionCount.words)}</td>{/if}
+                <td class="num">{fmt(wordCount.words)}</td>
+              </tr>
+              <tr>
+                <td>{t("status.wc.cjk")}</td>
+                {#if selectionCount}<td class="num">{fmt(selectionCount.cjk)}</td>{/if}
+                <td class="num">{fmt(wordCount.cjk)}</td>
+              </tr>
+              <tr>
+                <td>{t("status.wc.latin")}</td>
+                {#if selectionCount}<td class="num">{fmt(selectionCount.latin)}</td>{/if}
+                <td class="num">{fmt(wordCount.latin)}</td>
+              </tr>
+              <tr>
+                <td>{t("status.wc.chars")}</td>
+                {#if selectionCount}<td class="num">{fmt(selectionCount.chars)}</td>{/if}
+                <td class="num">{fmt(wordCount.chars)}</td>
+              </tr>
+              <tr class="raw">
+                <td>{wcRawLabel}</td>
+                {#if selectionCount}<td class="num">{fmt(selectionCount.rawChars)}</td>{/if}
+                <td class="num">{fmt(wordCount.rawChars)}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="wc-note">{wcNote}</p>
+        </div>
+      {/if}
+    </div>
     {#if !session.autoTranslate}
       <span class="badge smallcaps">{t("status.paused")}</span>
     {/if}
@@ -152,5 +259,104 @@
     color: var(--error);
     cursor: pointer;
     font-size: inherit;
+  }
+  .wc-host {
+    position: relative;
+    display: inline-flex;
+    align-items: baseline;
+    flex: none;
+  }
+  .wc-trigger {
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    padding: 0 4px;
+    margin: 0 -4px;
+    font: inherit;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .wc-trigger:hover,
+  .wc-trigger.on {
+    background: var(--accent-wash);
+    color: var(--accent);
+  }
+  .wc-pop {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 7px);
+    z-index: 40;
+    min-width: 248px;
+    padding: 10px 12px 9px;
+    border: 1px solid var(--rule-strong);
+    border-radius: 6px;
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.35);
+    white-space: normal;
+  }
+  .wc-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 7px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .wc-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .wc-scope {
+    font-size: 11.5px;
+    color: var(--accent);
+  }
+  .wc-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .wc-table th {
+    font-weight: 500;
+    font-size: 11.5px;
+    color: var(--faint);
+    text-align: right;
+    padding: 0 0 4px 12px;
+  }
+  .wc-table td {
+    padding: 2.5px 0;
+    color: var(--ink-2);
+  }
+  .wc-table td.num {
+    text-align: right;
+    padding-left: 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .wc-table tr.total td {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .wc-table tr.raw td {
+    padding-top: 5px;
+    border-top: 1px dashed var(--rule);
+    color: var(--muted);
+  }
+  .wc-table tr.raw td.num {
+    color: var(--muted);
+  }
+  .wc-note {
+    margin: 7px 0 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--rule);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--muted);
+    font-style: italic;
   }
 </style>

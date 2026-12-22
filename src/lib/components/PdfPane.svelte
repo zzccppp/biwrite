@@ -1,11 +1,32 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { flushSync, onMount, tick, untrack } from "svelte";
   import type { PDFDocumentProxy, RenderTask, TextLayer } from "pdfjs-dist/legacy/build/pdf.mjs";
   import { count, t } from "../i18n.svelte";
   import { errorMessage, latexIpc } from "../ipc";
   import type { LatexStore } from "../latex.svelte";
   import { formatDuration } from "../logFormat";
   import { caretOffset, openPdf, pdfjs } from "../pdf";
+  import {
+    IDENTITY_PREVIEW,
+    PDF_ZOOM_KEY,
+    PDF_ZOOM_STEP,
+    ZOOM_RENDER_DEBOUNCE_MS,
+    captureZoomAnchor,
+    computeAnchoredScroll,
+    fitPdfZoom,
+    nextGestureZoom,
+    nextWheelZoom,
+    parsePdfZoom,
+    roundPdfZoom,
+    settlePdfZoom,
+    stepPreviewTransform,
+    untransformedClientPoint,
+    type PageRect,
+    type PdfZoomMode,
+    type PreviewTransform,
+    type WebKitGestureEvent,
+    type ZoomAnchor,
+  } from "../pdfZoom";
   import type { IssueView, PdfBox, PdfLang, PdfMenu, PdfPick } from "../types";
 
   interface Props {
@@ -83,7 +104,6 @@
 
   const exportLabel = $derived(fileLang === "en" ? t("pdf.exportTex") : t("pdf.exportTexEn"));
 
-  const ZOOM_KEY = "biwrite.pdf.zoom";
   const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const alt = navigator.platform.toLowerCase().includes("mac") ? "⌥" : "Alt+";
 
@@ -100,18 +120,22 @@
     doc: PDFDocumentProxy;
     sizes: Size[];
     pages: Map<number, Drawn>;
+    scrollLeft: number;
     scrollTop: number;
   }
   const opened: Partial<Record<PdfLang, Opened>> = {};
 
   let scroller = $state<HTMLElement>();
+  let pagesEl = $state<HTMLElement>();
   let doc = $state<PDFDocumentProxy | null>(null);
   /** Page sizes at scale 1 (PDF points). */
   let sizes = $state<Size[]>([]);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   /** "fit" follows the pane's width. */
-  let zoomMode = $state<"fit" | number>(loadZoom());
+  let zoomMode = $state<PdfZoomMode>(loadZoom());
+  /** Live zoom shown in the toolbar while a GPU pinch preview is active. */
+  let previewZoom = $state<number | null>(null);
   let paneWidth = $state(0);
   /** The author opened (true) or folded (false) the problems; unset, they
    * show when the build did not succeed. */
@@ -142,9 +166,23 @@
 
   const langs: PdfLang[] = ["en", "zh"];
   const pageEls = new Map<number, HTMLElement>();
-  const rendered = new Map<number, { serial: number; zoom: number; task: RenderTask | null; text: TextLayer | null }>();
+  const rendered = new Map<number, { serial: number; zoom: number; done: boolean; task: RenderTask | null; text: TextLayer | null }>();
   let observer: IntersectionObserver | null = null;
   const visible = new Set<number>();
+
+  // Interactive trackpad/wheel zoom scales `.pages` via a compositor-only GPU
+  // transform (zero DOM layout or `.textLayer` reflow during the gesture),
+  // committing layout and crisp pdf.js rendering once the gesture finishes.
+  let gesturing = false;
+  let previewActive = false;
+  let previewBaseZoom = 1;
+  let previewTargetZoom = 1;
+  let preview: PreviewTransform = IDENTITY_PREVIEW;
+  let previewPivot = { vx: 0, vy: 0 };
+  let previewBox = { left: 0, top: 0, width: 0, height: 0, scrollLeft: 0, scrollTop: 0 };
+  let previewFrame = 0;
+  let zoomRenderTimer: ReturnType<typeof setTimeout> | undefined;
+  let renderFrame = 0;
 
   const lang = $derived(store.lang);
   const build = $derived(store.builds[lang]);
@@ -175,30 +213,232 @@
   const building = $derived(store.building[lang]);
   const failure = $derived(store.failure[lang]);
   const maxWidth = $derived(sizes.reduce((m, s) => Math.max(m, s.width), 0) || 612);
-  const zoom = $derived(
-    zoomMode === "fit" ? Math.max(0.3, Math.min(4, (paneWidth - 36) / maxWidth)) : (zoomMode as number),
-  );
+  const zoom = $derived(zoomMode === "fit" ? fitPdfZoom(paneWidth, maxWidth) : zoomMode);
+  const shownZoom = $derived(previewZoom ?? zoom);
   const errors = $derived(build?.issues.filter((i) => i.severity === "error") ?? []);
   const warnings = $derived(build?.issues.filter((i) => i.severity === "warning") ?? []);
   const boxes = $derived(build?.issues.filter((i) => i.severity === "box") ?? []);
 
-  function loadZoom(): "fit" | number {
+  function loadZoom(): PdfZoomMode {
     try {
-      const v = localStorage.getItem(ZOOM_KEY);
-      const n = v === null ? NaN : parseFloat(v);
-      return n >= 0.3 && n <= 4 ? n : "fit";
+      return parsePdfZoom(localStorage.getItem(PDF_ZOOM_KEY));
     } catch {
       return "fit";
     }
   }
 
-  function setZoom(next: "fit" | number): void {
-    zoomMode = next === "fit" ? "fit" : Math.max(0.3, Math.min(4, Math.round(next * 100) / 100));
+  function persistZoom(mode: PdfZoomMode): void {
     try {
-      localStorage.setItem(ZOOM_KEY, String(zoomMode));
+      localStorage.setItem(PDF_ZOOM_KEY, String(mode));
     } catch {
       // Not persisted; harmless.
     }
+  }
+
+  function isZooming(): boolean {
+    return gesturing || previewActive;
+  }
+
+  function cancelPendingRenders(): void {
+    for (const [n, r] of [...rendered.entries()]) {
+      if (r.done) continue;
+      r.task?.cancel();
+      r.text?.cancel();
+      rendered.delete(n);
+    }
+  }
+
+  function clearPreviewStyle(): void {
+    if (pagesEl) {
+      pagesEl.style.transform = "";
+      pagesEl.style.willChange = "";
+      pagesEl.style.pointerEvents = "";
+    }
+  }
+
+  function resetZoomInteraction(): void {
+    clearTimeout(zoomRenderTimer);
+    zoomRenderTimer = undefined;
+    if (previewFrame) {
+      cancelAnimationFrame(previewFrame);
+      previewFrame = 0;
+    }
+    gesturing = false;
+    previewActive = false;
+    preview = IDENTITY_PREVIEW;
+    previewZoom = null;
+    clearPreviewStyle();
+  }
+
+  function renderVisiblePages(): void {
+    if (renderFrame) return;
+    renderFrame = requestAnimationFrame(() => {
+      renderFrame = 0;
+      if (isZooming()) return;
+      visible.forEach((n) => void renderPage(n));
+    });
+  }
+
+  function anchorAt(clientX: number, clientY: number, targetVx?: number, targetVy?: number): ZoomAnchor | null {
+    if (!scroller || pageEls.size === 0) return null;
+    const sRect = scroller.getBoundingClientRect();
+    if (sRect.width <= 0 || sRect.height <= 0) return null;
+    const hasPoint = Number.isFinite(clientX) && Number.isFinite(clientY) && (clientX !== 0 || clientY !== 0);
+    const x = hasPoint ? clientX : sRect.left + scroller.clientWidth / 2;
+    const y = hasPoint ? clientY : sRect.top + scroller.clientHeight / 2;
+    const pages: PageRect[] = [];
+    for (const [page, el] of pageEls) {
+      pages.push({ page, rect: el.getBoundingClientRect() });
+    }
+    const anchor = captureZoomAnchor(sRect, pages, x, y);
+    if (anchor && targetVx !== undefined && targetVy !== undefined) {
+      anchor.vx = targetVx;
+      anchor.vy = targetVy;
+    }
+    return anchor;
+  }
+
+  function applyAnchor(anchor: ZoomAnchor | null): void {
+    if (!anchor || !scroller) return;
+    const pageEl = pageEls.get(anchor.page);
+    if (!pageEl) return;
+    const sRect = scroller.getBoundingClientRect();
+    const next = computeAnchoredScroll(
+      anchor,
+      {
+        left: sRect.left,
+        top: sRect.top,
+        width: scroller.clientWidth,
+        height: scroller.clientHeight,
+        scrollLeft: scroller.scrollLeft,
+        scrollTop: scroller.scrollTop,
+        scrollWidth: scroller.scrollWidth,
+        scrollHeight: scroller.scrollHeight,
+      },
+      pageEl.getBoundingClientRect(),
+    );
+    scroller.scrollLeft = next.scrollLeft;
+    scroller.scrollTop = next.scrollTop;
+  }
+
+  function startPreview(): void {
+    if (previewActive || !scroller) return;
+    const r = scroller.getBoundingClientRect();
+    previewBox = {
+      left: r.left,
+      top: r.top,
+      width: scroller.clientWidth,
+      height: scroller.clientHeight,
+      scrollLeft: scroller.scrollLeft,
+      scrollTop: scroller.scrollTop,
+    };
+    previewActive = true;
+    previewBaseZoom = zoom;
+    previewTargetZoom = zoom;
+    preview = IDENTITY_PREVIEW;
+    cancelPendingRenders();
+    if (pagesEl) {
+      pagesEl.style.willChange = "transform";
+      pagesEl.style.pointerEvents = "none";
+    }
+  }
+
+  function schedulePreviewPaint(): void {
+    if (previewFrame) return;
+    previewFrame = requestAnimationFrame(() => {
+      previewFrame = 0;
+      if (!previewActive || !pagesEl) return;
+      pagesEl.style.transform = `translate3d(${preview.tx}px, ${preview.ty}px, 0) scale(${preview.scale})`;
+      previewZoom = previewTargetZoom;
+    });
+  }
+
+  function previewPoint(clientX: number, clientY: number): { vx: number; vy: number } {
+    const hasPoint = Number.isFinite(clientX) && Number.isFinite(clientY) && (clientX !== 0 || clientY !== 0);
+    return {
+      vx: hasPoint ? clientX - previewBox.left : previewBox.width / 2,
+      vy: hasPoint ? clientY - previewBox.top : previewBox.height / 2,
+    };
+  }
+
+  function updatePreview(nextZoom: number, clientX: number, clientY: number): void {
+    if (!scroller) return;
+    startPreview();
+    if (nextZoom === previewTargetZoom) return;
+    previewPivot = previewPoint(clientX, clientY);
+    previewTargetZoom = nextZoom;
+    preview = stepPreviewTransform(
+      preview,
+      nextZoom / previewBaseZoom,
+      previewBox.scrollLeft,
+      previewBox.scrollTop,
+      previewPivot.vx,
+      previewPivot.vy,
+    );
+    schedulePreviewPaint();
+  }
+
+  function commitZoom(): void {
+    clearTimeout(zoomRenderTimer);
+    zoomRenderTimer = undefined;
+    if (previewFrame) {
+      cancelAnimationFrame(previewFrame);
+      previewFrame = 0;
+    }
+    const wasPreview = previewActive;
+    const finalPreview = preview;
+    const targetZoom = settlePdfZoom(previewTargetZoom);
+    const pivot = previewPivot;
+    gesturing = false;
+    previewActive = false;
+    preview = IDENTITY_PREVIEW;
+    previewZoom = null;
+
+    if (!wasPreview) {
+      clearPreviewStyle();
+      renderVisiblePages();
+      return;
+    }
+
+    const changed = targetZoom !== settlePdfZoom(previewBaseZoom) || (zoomMode === "fit" && finalPreview.scale !== 1);
+    if (!changed || !scroller) {
+      clearPreviewStyle();
+      renderVisiblePages();
+      return;
+    }
+
+    const sRect = scroller.getBoundingClientRect();
+    const origin = untransformedClientPoint(
+      finalPreview,
+      { left: sRect.left, top: sRect.top, scrollLeft: scroller.scrollLeft, scrollTop: scroller.scrollTop },
+      pivot.vx,
+      pivot.vy,
+    );
+    clearPreviewStyle();
+    const anchor = anchorAt(origin.clientX, origin.clientY, pivot.vx, pivot.vy);
+    zoomMode = targetZoom;
+    persistZoom(targetZoom);
+    flushSync();
+    applyAnchor(anchor);
+    renderVisiblePages();
+  }
+
+  function setZoom(next: PdfZoomMode): void {
+    resetZoomInteraction();
+    const anchor = scroller
+      ? (() => {
+          const r = scroller.getBoundingClientRect();
+          return anchorAt(r.left + scroller.clientWidth / 2, r.top + scroller.clientHeight / 2);
+        })()
+      : null;
+    const resolved: PdfZoomMode = next === "fit" ? "fit" : roundPdfZoom(next);
+    zoomMode = resolved;
+    persistZoom(resolved);
+    if (anchor) {
+      flushSync();
+      applyAnchor(anchor);
+    }
+    renderVisiblePages();
   }
 
   // Load the PDF of the latest build (or switch languages). A build
@@ -223,7 +463,7 @@
       shownLang = l;
       const kept = opened[l];
       if (kept && kept.id === b.id) {
-        void replaceDoc(kept.doc, kept.sizes, kept.scrollTop, switching);
+        void replaceDoc(kept.doc, kept.sizes, { left: kept.scrollLeft, top: kept.scrollTop }, switching);
         return;
       }
       void load(l, b.id, switching);
@@ -234,6 +474,7 @@
   function leave(): void {
     const o = shownLang ? opened[shownLang] : undefined;
     if (!o || o.doc !== doc) return;
+    o.scrollLeft = scroller?.scrollLeft ?? 0;
     o.scrollTop = scroller?.scrollTop ?? 0;
     for (const n of [...o.pages.keys()]) if (!visible.has(n)) o.pages.delete(n);
   }
@@ -258,11 +499,23 @@
         return;
       }
       const old = opened[l];
-      opened[l] = { id, doc: next, sizes: sizesOf, pages: new Map(), scrollTop: old?.scrollTop ?? 0 };
+      opened[l] = {
+        id,
+        doc: next,
+        sizes: sizesOf,
+        pages: new Map(),
+        scrollLeft: old?.scrollLeft ?? 0,
+        scrollTop: old?.scrollTop ?? 0,
+      };
       if (id === shownBuild && l === shownLang) {
         // A new build of the PDF on show keeps its place. A switch goes to
         // where that language was left.
-        await replaceDoc(next, sizesOf, switching ? (old?.scrollTop ?? 0) : null, switching);
+        await replaceDoc(
+          next,
+          sizesOf,
+          switching ? { left: old?.scrollLeft ?? 0, top: old?.scrollTop ?? 0 } : null,
+          switching,
+        );
       }
       if (old && old.doc !== next) void old.doc.loadingTask.destroy();
     } catch (err) {
@@ -275,14 +528,15 @@
   /**
    * Show `next`. Switching languages takes the other language's pages off
    * at once (`clear`). A new build of the same PDF leaves them until its
-   * own are drawn. `scrollTop` restores a position.
+   * own are drawn. `scroll` restores a position.
    */
   async function replaceDoc(
     next: PDFDocumentProxy | null,
     pages: Size[] = [],
-    scrollTop: number | null = null,
+    scroll: { left: number; top: number } | null = null,
     clear = false,
   ): Promise<void> {
+    resetZoomInteraction();
     for (const r of rendered.values()) {
       r.task?.cancel();
       r.text?.cancel();
@@ -298,9 +552,12 @@
     doc = next;
     sizes = pages;
     await tick();
-    if (scrollTop !== null && scroller) scroller.scrollTop = scrollTop;
+    if (scroll !== null && scroller) {
+      scroller.scrollLeft = scroll.left;
+      scroller.scrollTop = scroll.top;
+    }
     // Pages already in view render now; the rest as they scroll in.
-    requestAnimationFrame(() => visible.forEach((n) => void renderPage(n)));
+    renderVisiblePages();
   }
 
   async function renderPage(n: number): Promise<void> {
@@ -313,7 +570,7 @@
     if (prev && prev.serial === serial && prev.zoom === z) return;
     prev?.task?.cancel();
     prev?.text?.cancel();
-    const entry = { serial, zoom: z, task: null as RenderTask | null, text: null as TextLayer | null };
+    const entry = { serial, zoom: z, done: false, task: null as RenderTask | null, text: null as TextLayer | null };
     rendered.set(n, entry);
     const own = Object.values(opened).find((o) => o.doc === d);
     const drawn = own?.pages.get(n);
@@ -323,6 +580,7 @@
       el.querySelector(".textLayer")?.remove();
       el.prepend(drawn.canvas);
       drawn.canvas.after(drawn.text);
+      entry.done = true;
       return;
     }
     const lib = await pdfjs();
@@ -334,8 +592,6 @@
       const canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width * ratio);
       canvas.height = Math.floor(viewport.height * ratio);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
       entry.task = page.render({
         canvas,
         viewport,
@@ -352,6 +608,7 @@
       el.querySelector(".textLayer")?.remove();
       el.prepend(canvas);
       canvas.after(text);
+      entry.done = true;
       own?.pages.set(n, { zoom: z, canvas, text });
     } catch (err) {
       if (!(err instanceof lib.RenderingCancelledException) && rendered.get(n) === entry) {
@@ -360,11 +617,11 @@
     }
   }
 
-  // Zoom changes re-render the pages in view.
+  // Zoom changes re-render the pages in view once interactive gestures settle.
   $effect(() => {
     void zoom;
     void sizes;
-    requestAnimationFrame(() => visible.forEach((n) => void renderPage(n)));
+    if (!isZooming()) renderVisiblePages();
   });
 
   function registerPage(node: HTMLElement, n: number) {
@@ -428,26 +685,93 @@
   }
 
   onMount(() => {
+    const host = scroller;
     observer = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
           const n = Number((e.target as HTMLElement).dataset.page);
           if (e.isIntersecting) {
             visible.add(n);
-            void renderPage(n);
+            if (!isZooming()) void renderPage(n);
           } else {
             visible.delete(n);
           }
         }
       },
-      { root: scroller, rootMargin: "600px 0px" },
+      { root: host, rootMargin: "600px 0px" },
     );
     for (const el of pageEls.values()) observer.observe(el);
     const resize = new ResizeObserver(() => {
-      if (scroller) paneWidth = scroller.clientWidth;
+      if (host) paneWidth = host.clientWidth;
     });
-    if (scroller) resize.observe(scroller);
+    if (host) resize.observe(host);
+
+    // Trackpad pinch (Windows WebView2 / Chromium / Firefox) and Ctrl + wheel.
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) {
+        // Normal scroll while a wheel-zoom preview is settling: commit first so
+        // scrolling immediately operates on the real laid-out scrollbars.
+        if (previewActive && !gesturing) commitZoom();
+        return;
+      }
+      e.preventDefault();
+      if (!doc || gesturing || !host || e.deltaY === 0) return;
+      const base = previewActive ? previewTargetZoom : zoom;
+      const next = nextWheelZoom(base, e.deltaY, e.deltaMode);
+      if (!previewActive && zoomMode === next) return;
+      updatePreview(next, e.clientX, e.clientY);
+      clearTimeout(zoomRenderTimer);
+      zoomRenderTimer = setTimeout(commitZoom, ZOOM_RENDER_DEBOUNCE_MS);
+    };
+
+    // Trackpad pinch on macOS WKWebView / Safari (`GestureEvent`).
+    const onGestureStart = (raw: Event) => {
+      const e = raw as WebKitGestureEvent;
+      e.preventDefault();
+      if (!doc) return;
+      if (previewActive) commitZoom();
+      gesturing = true;
+      startPreview();
+      previewPivot = previewPoint(e.clientX, e.clientY);
+    };
+
+    const onGestureChange = (raw: Event) => {
+      if (!gesturing) return;
+      const e = raw as WebKitGestureEvent;
+      e.preventDefault();
+      if (!doc) return;
+      const next = nextGestureZoom(previewBaseZoom, e.scale);
+      updatePreview(next, e.clientX, e.clientY);
+    };
+
+    const onGestureEnd = (raw: Event) => {
+      if (!gesturing) return;
+      raw.preventDefault();
+      commitZoom();
+    };
+
+    const onBlur = () => {
+      if (gesturing || previewActive) commitZoom();
+    };
+
+    const nonPassive = { passive: false } as const;
+    host?.addEventListener("wheel", onWheel, nonPassive);
+    host?.addEventListener("gesturestart", onGestureStart, nonPassive);
+    window.addEventListener("gesturechange", onGestureChange, nonPassive);
+    window.addEventListener("gestureend", onGestureEnd, nonPassive);
+    window.addEventListener("blur", onBlur);
+
     return () => {
+      host?.removeEventListener("wheel", onWheel);
+      host?.removeEventListener("gesturestart", onGestureStart);
+      window.removeEventListener("gesturechange", onGestureChange);
+      window.removeEventListener("gestureend", onGestureEnd);
+      window.removeEventListener("blur", onBlur);
+      resetZoomInteraction();
+      if (renderFrame) {
+        cancelAnimationFrame(renderFrame);
+        renderFrame = 0;
+      }
       observer?.disconnect();
       resize.disconnect();
       clearTimeout(markTimer);
@@ -504,11 +828,11 @@
     <button class="icon" onclick={onlocate} disabled={!doc} title={t("pdf.locate", { key: `${mod}${alt}J` })} aria-label={t("pdf.locate", { key: `${mod}${alt}J` })}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5" /><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" /></svg>
     </button>
-    <button class="icon" onclick={() => setZoom(zoom / 1.15)} disabled={!doc} title={t("pdf.zoomOut")} aria-label={t("pdf.zoomOut")}>−</button>
-    <button class="zoom" class:on={zoomMode === "fit"} onclick={() => setZoom("fit")} disabled={!doc} title={t("pdf.fit")}
-      >{Math.round(zoom * 100)}%</button
+    <button class="icon" onclick={() => setZoom(zoom / PDF_ZOOM_STEP)} disabled={!doc} title={t("pdf.zoomOut")} aria-label={t("pdf.zoomOut")}>−</button>
+    <button class="zoom" class:on={zoomMode === "fit" && previewZoom === null} onclick={() => setZoom("fit")} disabled={!doc} title={t("pdf.fit")}
+      >{Math.round(shownZoom * 100)}%</button
     >
-    <button class="icon" onclick={() => setZoom(zoom * 1.15)} disabled={!doc} title={t("pdf.zoomIn")} aria-label={t("pdf.zoomIn")}>+</button>
+    <button class="icon" onclick={() => setZoom(zoom * PDF_ZOOM_STEP)} disabled={!doc} title={t("pdf.zoomIn")} aria-label={t("pdf.zoomIn")}>+</button>
     <button class="icon" onclick={() => latexIpc.savePdf(lang).catch(() => {})} disabled={!doc} title={t("pdf.save")} aria-label={t("pdf.save")}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5V10M5.5 7.5 8 10l2.5-2.5M3 11v2.5h10V11" /></svg>
     </button>
@@ -607,7 +931,7 @@
     {/if}
 
     {#if doc}
-      <div class="pages">
+      <div class="pages" bind:this={pagesEl}>
         {#each sizes as size, i (i)}
           {@const n = i + 1}
           <div
@@ -883,6 +1207,9 @@
     justify-items: center;
     gap: 14px;
     padding: 16px 18px 40vh;
+    width: fit-content;
+    min-width: 100%;
+    transform-origin: 0 0;
   }
   .page {
     position: relative;
@@ -899,6 +1226,8 @@
   .page :global(canvas) {
     position: absolute;
     inset: 0;
+    width: 100%;
+    height: 100%;
     display: block;
   }
   .mark {

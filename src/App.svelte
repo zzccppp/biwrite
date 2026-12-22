@@ -2,7 +2,7 @@
   import { ChangeSet, type Text } from "@codemirror/state";
   import type { ViewUpdate } from "@codemirror/view";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     type AssistJob,
     AssistStore,
@@ -57,6 +57,7 @@
     loadFontDelta,
   } from "./lib/fontSize";
   import { THEME_KEY, applyTheme, loadTheme, nextTheme, type ThemePref } from "./lib/theme";
+  import { EMPTY_WORD_COUNT, countWords, type WordCount } from "./lib/wordCount";
   import type {
     PaperView,
     AssistAction,
@@ -235,8 +236,11 @@
   let showLog = $state(false);
   let showAssist = $state(loadFlag(ASSIST_KEY));
   let skill = $state<SkillInfo | null>(null);
-  /** Editor selection, for the assistant's target preview. */
+  /** Editor selection, for the assistant's target preview and word count. */
   let selection = $state({ from: 0, to: 0 });
+  /** Mode-aware word count of the active editor document. */
+  let wordCount = $state<WordCount>(EMPTY_WORD_COUNT);
+  let wordCountTimer: ReturnType<typeof setTimeout> | undefined;
   let assistPanel = $state<{ focus(): void }>();
   const assist = new AssistStore();
   const latex = new LatexStore();
@@ -255,6 +259,32 @@
   const showPdf = $derived(isLatex && rightTab === "pdf");
   const severalFiles = $derived(isLatex && (latex.project?.files.length ?? 0) > 1);
   const compilable = $derived(!!session.path && session.path.toLowerCase().endsWith(".tex"));
+
+  const selectionCount = $derived.by(() => {
+    void wordCount;
+    if (!editor || selection.from === selection.to) return null;
+    const len = editor.doc.length;
+    const from = Math.max(0, Math.min(selection.from, len));
+    const to = Math.max(from, Math.min(selection.to, len));
+    if (from === to) return null;
+    return countWords(editor.view.state.sliceDoc(from, to), session.mode);
+  });
+
+  function refreshWordCount(immediate = false): void {
+    clearTimeout(wordCountTimer);
+    wordCountTimer = undefined;
+    const compute = () => {
+      if (!editor) return;
+      wordCount = countWords(editor.text(), session.mode);
+    };
+    if (immediate) compute();
+    else wordCountTimer = setTimeout(compute, 150);
+  }
+
+  $effect(() => {
+    void session.mode;
+    untrack(() => refreshWordCount(true));
+  });
 
   // Engine round-trip bookkeeping (not reactive).
   let savedDoc: Text | null = null;
@@ -497,6 +527,7 @@
     // An \input added or dropped changes what the whole paper holds.
     if (wholePaper && severalFiles) refreshPaper(true);
     highlightTick++;
+    refreshWordCount();
     clearTimeout(timer);
     timer = setTimeout(flush, DEBOUNCE_MS);
   }
@@ -636,6 +667,7 @@
     savedDoc = view.dirty ? null : editor.doc;
     unsent = ChangeSet.empty(editor.doc.length);
     session.load(view);
+    refreshWordCount(true);
     // Fills that came while this view was on its way.
     const waiting = pendingFills;
     pendingFills = [];
@@ -2433,6 +2465,7 @@
       disposed = true;
       unlisten?.();
       clearTimeout(timer);
+      clearTimeout(wordCountTimer);
       scroller.removeEventListener("scroll", onEditorScroll);
       resized.disconnect();
       editor?.destroy();
@@ -2671,6 +2704,8 @@
 
   <StatusBar
     {session}
+    {wordCount}
+    {selectionCount}
     squeezing={squeezeLabel}
     provider={settings?.activeLabel ?? ""}
     update={updateAvailable}
