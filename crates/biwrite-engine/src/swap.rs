@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use biwrite_core::{
     Bilingual, ComposeError, Composed, ContentHash, Direction, DocSegment, DocumentModel, Insert,
     Mode, SegmentId, bilingual_markdown, compose,
+    mirror_repair::{MappedMirror, compose_mapped},
 };
 
 use crate::engine::{Engine, EngineError};
@@ -277,6 +278,39 @@ impl Engine {
         mirror_of(&st.doc, |seg| current(&st.meta, seg))
     }
 
+    /// Like [`Self::compose_mirror`], returning the composed text together
+    /// with an exact slot map (`mirror_lines`, `source_lines`, `segment_id`,
+    /// `source_hash`, `original`, `translation`) for mirror diagnosis/repair.
+    pub fn compose_mirror_mapped(&self, file: &str) -> MappedMirror {
+        let st = self.inner.lock();
+        compose_mapped(file, &st.doc, true, |seg| current(&st.meta, seg))
+    }
+
+    /// Diagnostics about open-document segments that currently failed to
+    /// translate (e.g. placeholder mismatch), as human-readable notes.
+    pub fn segment_error_notes(&self, file: &str) -> Vec<String> {
+        let st = self.inner.lock();
+        let text = st.doc.text();
+        let mut ord = 0usize;
+        let mut out = Vec::new();
+        for seg in st.doc.segments() {
+            if !seg.kind().is_translatable() || seg.segment.content(text).trim().is_empty() {
+                continue;
+            }
+            ord += 1;
+            if let Some(m) = st.meta.get(&seg.id)
+                && let Some(err) = &m.error
+                && err.hash == seg.hash
+            {
+                out.push(format!(
+                    "{file}#{ord} failed translation (fell back to source in mirror): {}",
+                    err.message
+                ));
+            }
+        }
+        out
+    }
+
     /// Another file than the open one (a part of the project not open) in
     /// the other language, from the translations of `direction` in the
     /// cache, as [`Self::compose_mirror`] composes the open document: a
@@ -298,6 +332,33 @@ impl Engine {
                 .collect()
         };
         mirror_of(&doc, |seg| found.get(&seg.id).cloned())
+    }
+
+    /// Like [`Self::compose_cached`], returning an exact [`MappedMirror`]
+    /// for mirror PDF diagnosis and repair across included project files.
+    pub fn compose_cached_mapped(
+        &self,
+        file: &str,
+        text: &str,
+        mode: Mode,
+        direction: Direction,
+    ) -> MappedMirror {
+        let mut doc = DocumentModel::new(1);
+        doc.apply(text.to_owned(), mode);
+        let found: HashMap<SegmentId, Insert> = {
+            let st = self.inner.lock();
+            doc.segments()
+                .iter()
+                .filter_map(|seg| {
+                    let source = seg.segment.content(doc.text());
+                    let fp = st.glossary_fp_toward(direction, source);
+                    let key = st.cache_key_toward(direction, seg.hash, fp);
+                    let text = self.inner.cache.get(&key).ok().flatten()?;
+                    Some((seg.id, Insert { text, exact: false }))
+                })
+                .collect()
+        };
+        compose_mapped(file, &doc, false, |seg| found.get(&seg.id).cloned())
     }
 
     /// The translations the cache has for the segments of `text` toward

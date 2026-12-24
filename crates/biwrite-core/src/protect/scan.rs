@@ -106,6 +106,98 @@ fn latex_at(text: &str, i: usize) -> Step {
     }
 }
 
+/// LaTeX math environments protected as a single span when they appear inside
+/// a translatable paragraph (e.g. inline on the same line as prose).
+fn is_math_env(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches('*'),
+        "equation"
+            | "align"
+            | "alignat"
+            | "xalignat"
+            | "xxalignat"
+            | "gather"
+            | "multline"
+            | "flalign"
+            | "eqnarray"
+            | "displaymath"
+            | "math"
+            | "subequations"
+            | "empheq"
+            | "IEEEeqnarray"
+            | "dmath"
+            | "dgroup"
+            | "dseries"
+            | "darray"
+            | "numcases"
+            | "subnumcases"
+            | "cases"
+            | "dcases"
+            | "rcases"
+            | "drcases"
+            | "aligned"
+            | "alignedat"
+            | "gathered"
+            | "split"
+            | "matrix"
+            | "pmatrix"
+            | "bmatrix"
+            | "Bmatrix"
+            | "vmatrix"
+            | "Vmatrix"
+            | "smallmatrix"
+            | "psmallmatrix"
+            | "bsmallmatrix"
+    )
+}
+
+/// `\begin{env}…\end{env}` starting at `begin_end` (after `\begin`), when
+/// `env` is a math environment. Nesting-aware and never spans a blank line.
+fn math_env_end(text: &str, begin_end: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let brace = skip_spaces(b, begin_end);
+    if b.get(brace) != Some(&b'{') {
+        return None;
+    }
+    let close = group_end(b, brace, b'{', b'}')?;
+    let env = text[brace + 1..close - 1].trim();
+    if !is_math_env(env) {
+        return None;
+    }
+    let open_tag = format!("\\begin{{{env}}}");
+    let close_tag = format!("\\end{{{env}}}");
+    let mut depth = 1usize;
+    let mut k = close;
+    while k < b.len() {
+        if blank_line_at(b, k) {
+            return None;
+        }
+        if b[k] == b'%' {
+            k = line_end(b, k);
+            continue;
+        }
+        if b[k..].starts_with(open_tag.as_bytes()) {
+            depth += 1;
+            k += open_tag.len();
+            continue;
+        }
+        if b[k..].starts_with(close_tag.as_bytes()) {
+            depth -= 1;
+            k += close_tag.len();
+            if depth == 0 {
+                return Some(k);
+            }
+            continue;
+        }
+        if b[k] == b'\\' {
+            k += 2;
+            continue;
+        }
+        k += 1;
+    }
+    None
+}
+
 fn latex_backslash(text: &str, i: usize) -> Step {
     let b = text.as_bytes();
     match b.get(i + 1) {
@@ -122,6 +214,8 @@ fn latex_backslash(text: &str, i: usize) -> Step {
             let name = &text[i + 1..name_end];
             let span = if name == "verb" {
                 verb_end(b, name_end).map(|end| Step::Span(end, SpanKind::Code))
+            } else if name == "begin" {
+                math_env_end(text, name_end).map(|end| Step::Span(end, SpanKind::Math))
             } else {
                 required_args(name)
                     .and_then(|n| command_end(b, name_end, n))

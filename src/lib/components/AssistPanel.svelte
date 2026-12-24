@@ -34,6 +34,8 @@
     onswitch: (job: AssistJob) => void;
     /** Open another file of the project at a line. */
     onopenfile: (file: string, line: number) => void;
+    /** Focus a segment patch in the editor (or open its project file). */
+    onfocussegment?: (file: string, line: number, segmentId?: number) => void;
     onfollowup: (job: AssistJob, question: string) => Promise<boolean>;
     onfocus: (job: AssistJob) => void;
     onclose: () => void;
@@ -54,6 +56,7 @@
     onreapply,
     onswitch,
     onopenfile,
+    onfocussegment,
     onfollowup,
     onfocus,
     onclose,
@@ -71,10 +74,12 @@
   // Polishing takes an optional instruction, so it also does what "edit" did.
   // Fixing builds the document, so only a LaTeX file has it.
   const actions = $derived<AssistAction[]>(
-    latex ? ["polish", "ask", "write", "figure", "mirror", "fix"] : ["polish", "ask", "write", "figure", "mirror"],
+    latex
+      ? ["polish", "ask", "write", "figure", "mirror", "fix", "fix_mirror"]
+      : ["polish", "ask", "write", "figure", "mirror"],
   );
   $effect(() => {
-    if (!latex && store.action === "fix") store.action = "polish";
+    if (!latex && (store.action === "fix" || store.action === "fix_mirror")) store.action = "polish";
   });
   /** The paragraph whose translation the box was last filled with. */
   let prefilled: string | null = null;
@@ -134,7 +139,7 @@
       materialError = errorMessage(err);
     }
   }
-  const fixing = $derived(store.action === "fix");
+  const fixing = $derived(store.action === "fix" || store.action === "fix_mirror");
   const needsInstruction = $derived(store.action !== "polish" && !fixing);
   const mirrorReady = $derived(
     store.action !== "mirror" ||
@@ -187,7 +192,9 @@
 
     {#if fixing}
       <div class="target">
-        <span class="label smallcaps">{t("assist.target.document")}</span>
+        <span class="label smallcaps">
+          {t(store.action === "fix_mirror" ? "assist.target.mirrorPdf" : "assist.target.document")}
+        </span>
       </div>
     {:else}
       <div class="target" class:none={!target}>
@@ -326,6 +333,7 @@
         elsewhere={store.elsewhere(job)}
         {onswitch}
         {onopenfile}
+        {onfocussegment}
         held={store.adopting}
         {onaccept}
         oncancelcheck={(j) => store.cancelCheck(j)}

@@ -21,6 +21,7 @@ export {
   uniqueIndex,
 } from "./assistText";
 import type {
+  AppliedMirrorFix,
   AssistAction,
   AssistEvent,
   AssistRequest,
@@ -48,6 +49,7 @@ export const ACTION_LABEL = {
   mirror: "assist.action.mirror",
   write: "assist.action.write",
   fix: "assist.action.fix",
+  fix_mirror: "assist.action.fix_mirror",
 } as const;
 
 export const SCOPE_LABEL = {
@@ -64,6 +66,7 @@ export const PLACEHOLDER = {
   mirror: "assist.placeholder.mirror",
   write: "assist.placeholder.write",
   fix: "assist.placeholder.fix",
+  fix_mirror: "assist.placeholder.fix_mirror",
 } as const;
 
 const ACTION_KEY = "biwrite.assist.action";
@@ -117,7 +120,7 @@ function onlyIndex(text: string, part: string): number {
  * `null` when that is not found exactly once. A fix finds its changes by
  * the lines around them anyway, and a question puts nothing in. */
 function refind(job: AssistJob, text: string): { from: number; to: number } | null {
-  if (job.action === "ask") return { from: job.from, to: job.to };
+  if (job.action === "ask" || job.action === "fix_mirror") return { from: job.from, to: job.to };
   if (job.action === "fix") {
     const hunks = job.applied?.hunks ?? [];
     const found = hunks.map((h) => onlyIndex(text, h.text));
@@ -204,6 +207,12 @@ export class AssistJob {
   /** Accept could not make it compile (or could not fit or check it), so
    * it was inserted as it is. */
   plainly = $state(false);
+  /** Per-slot checkbox state for `fix_mirror` segment patches. */
+  mirrorSelected = $state<Record<string, boolean>>({});
+  /** Checkbox state for `fix_mirror`'s optional mirror-only preamble patch. */
+  mirrorPreambleSelected = $state(false);
+  /** Applied mirror-fix records (for one-click revert without touching source). */
+  mirrorApplied = $state<AppliedMirrorFix | null>(null);
 
   constructor(
     started: AssistStarted,
@@ -304,13 +313,13 @@ export class AssistStore {
   attachments = $state<(AttachmentView & { use: ImageUse })[]>([]);
   samples = $state<Sample[]>([]);
   /** Polishing takes an instruction too, so "edit" (of older versions) loads as polishing. */
-  action = $state<AssistAction>(load(ACTION_KEY, ["polish", "ask", "figure", "mirror", "write", "fix"] as const, "polish"));
+  action = $state<AssistAction>(load(ACTION_KEY, ["polish", "ask", "figure", "mirror", "write", "fix", "fix_mirror"] as const, "polish"));
   scope = $state<AssistScope>(load(SCOPE_KEY, ["target", "neighbors", "document"] as const, "neighbors"));
   /** What a figure becomes in a LaTeX document. */
   figureFormat = $state<FigureFormat>(load(FIGURE_KEY, ["latex", "pdf", "pptx"] as const, "latex"));
   /** The instruction box of each action: switching keeps each its own text
    * (via translation fills its box with the paragraph's translation). */
-  drafts = $state<Record<AssistAction, string>>({ polish: "", edit: "", ask: "", figure: "", mirror: "", write: "", fix: "" });
+  drafts = $state<Record<AssistAction, string>>({ polish: "", edit: "", ask: "", figure: "", mirror: "", write: "", fix: "", fix_mirror: "" });
   /** An accept or a revert is under way (its build, the model's repair,
    * the check of the preamble lines): the next waits for it, since they
    * build in the same folder and edit the same preamble. */
@@ -336,8 +345,17 @@ export class AssistStore {
   running = $derived(this.jobs.filter((j) => j.state === "running").length);
   /** Results waiting to be accepted (answers and kept results wait for nothing). */
   ready = $derived(
-    this.jobs.filter((j) => j.state === "done" && j.action !== "ask" && !j.kept && (j.action !== "fix" || !!j.result?.hunks.length))
-      .length,
+    this.jobs.filter(
+      (j) =>
+        j.state === "done" &&
+        j.action !== "ask" &&
+        !j.kept &&
+        (j.action === "fix"
+          ? !!j.result?.hunks.length
+          : j.action === "fix_mirror"
+            ? !!(j.result?.mirrorFix?.segmentPatches.length || j.result?.mirrorFix?.preamblePatch)
+            : true),
+    ).length,
   );
 
   setAction(a: AssistAction): void {
@@ -355,7 +373,7 @@ export class AssistStore {
     save(FIGURE_KEY, f);
   }
 
-  async start(request: AssistRequest, reapplies: number | null = null): Promise<AssistJob> {
+  async start(request: AssistRequest, reapplies: number | null = null, document = 0): Promise<AssistJob> {
     // The document the request's text belongs to, before anything else loads.
     const epoch = this.epoch;
     const edits: { changes: ChangeSet | null } = { changes: null };
@@ -365,7 +383,9 @@ export class AssistStore {
       started =
         request.action === "fix"
           ? await assistIpc.fix(request.text, request.instruction)
-          : await assistIpc.start(request);
+          : request.action === "fix_mirror"
+            ? await assistIpc.fixMirror(request.text, document, request.instruction)
+            : await assistIpc.start(request);
     } finally {
       this.#starting.delete(edits);
     }
@@ -414,6 +434,12 @@ export class AssistStore {
       job.partial = "";
     } else if (e.kind === "done") {
       job.result = e.result;
+      if (e.result.mirrorFix) {
+        const selected: Record<string, boolean> = {};
+        for (const p of e.result.mirrorFix.segmentPatches) selected[p.slotId] = p.safe;
+        job.mirrorSelected = selected;
+        job.mirrorPreambleSelected = e.result.mirrorFix.preamblePatch?.safe ?? false;
+      }
       job.state = "done";
     } else {
       job.error = e.message;

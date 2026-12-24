@@ -40,14 +40,14 @@ const MAX_ERRORS: usize = 12;
 const SYSTEM: &str = "You are the LaTeX assistant of BiWrite, an editor for academic papers. You fix LaTeX source that does not compile, from the errors TeX reported. Change as little as possible. Keep the author's text, numbers, citations, labels and the look of every figure and table, and never delete content to make an error go away.";
 
 /// The lines of `text` (without their line breaks).
-fn split_lines(text: &str) -> Vec<&str> {
+pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     text.split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect()
 }
 
 /// Lines `range` (0-based) of `lines`, numbered from 1.
-fn numbered(lines: &[&str], range: Range<usize>) -> String {
+pub(crate) fn numbered(lines: &[&str], range: Range<usize>) -> String {
     let width = lines.len().to_string().len().max(3);
     range
         .map(|i| format!("{:>width$}| {}", i + 1, lines[i]))
@@ -56,7 +56,7 @@ fn numbered(lines: &[&str], range: Range<usize>) -> String {
 }
 
 /// 0-based line of the first `\begin{document}` outside a comment.
-fn begin_document_line(lines: &[&str]) -> Option<usize> {
+pub(crate) fn begin_document_line(lines: &[&str]) -> Option<usize> {
     lines.iter().position(|l| {
         let code = l.find('%').map_or(*l, |i| &l[..i]);
         code.contains("\\begin{document}")
@@ -65,7 +65,7 @@ fn begin_document_line(lines: &[&str]) -> Option<usize> {
 
 /// `text` with line numbers: whole when it is short, else its preamble and
 /// the lines around `at` (1-based), `…` marking what is left out.
-fn excerpt(text: &str, at: &[usize]) -> String {
+pub(crate) fn excerpt(text: &str, at: &[usize]) -> String {
     let lines = split_lines(text);
     if text.chars().count() <= WHOLE_DOCUMENT_CHARS {
         return numbered(&lines, 0..lines.len());
@@ -321,7 +321,7 @@ pub struct Replacement {
 
 /// `text` without the line numbers of [`numbered`], when every line that
 /// is not blank has one.
-fn unnumbered(text: &str) -> String {
+pub(crate) fn unnumbered(text: &str) -> String {
     let number = |l: &str| -> Option<usize> {
         let t = l.trim_start();
         let digits = t.chars().take_while(char::is_ascii_digit).count();
@@ -348,7 +348,7 @@ fn unnumbered(text: &str) -> String {
 
 /// The content of `<name>…</name>` in `body`, without the line breaks right
 /// inside the tags and without a code fence, indentation kept.
-fn inner(body: &str, name: &str) -> Option<String> {
+pub(crate) fn inner(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();

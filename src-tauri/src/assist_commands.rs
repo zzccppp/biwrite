@@ -161,6 +161,9 @@ pub struct AssistResult {
     pub hunks: Vec<Hunk>,
     /// How a fix went.
     pub fix: Option<crate::repair_commands::FixReport>,
+    /// How a translated-PDF diagnosis/repair went (source untouched).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_fix: Option<crate::mirror_repair_commands::MirrorFixReport>,
     /// A figure that is a file: what was made.
     pub figure: Option<crate::figures::FigureView>,
 }
@@ -315,9 +318,9 @@ pub async fn assist_start(
     let text = &request.text;
     let a = utf16_to_byte(text, request.from);
     let b = utf16_to_byte(text, request.to);
-    if request.action == Action::Fix {
+    if matches!(request.action, Action::Fix | Action::FixMirror) {
         return Err(CommandError::Settings(
-            "a fix starts with assist_fix".into(),
+            "a fix starts with assist_fix / assist_fix_mirror".into(),
         ));
     }
     let target = resolve(text, mode, request.action, a, b).map_err(CommandError::Settings)?;
@@ -605,6 +608,7 @@ async fn run(job: Job) {
                         preamble_here,
                         hunks: Vec::new(),
                         fix: None,
+                        mirror_fix: None,
                         figure: None,
                     }),
                 }
@@ -785,6 +789,7 @@ pub(crate) async fn make_figure(
         preamble_here,
         hunks: Vec::new(),
         fix: None,
+        mirror_fix: None,
         figure: Some(view),
     })
 }

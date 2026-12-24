@@ -22,7 +22,8 @@ pub use compile::{CompileError, Compiled, Job, Outcome, compile};
 pub use locate::{find_words, locate};
 pub use log::{Issue, Severity};
 pub use mirror::{
-    CHECK_DIR, EN_MIRROR_DIR, MIRROR_DIR, bibliographies, redirect_include, with_chinese,
+    CHECK_BASELINE_DIR, CHECK_DIR, CHECK_MIRROR_DIR, EN_MIRROR_DIR, MIRROR_DIR, bibliographies,
+    redirect_include, with_chinese, with_chinese_compat, with_compat_preamble,
 };
 pub use project::{
     Engine, ProjectError, clean, engine_for, find_main, is_main, project_engine, root_for,

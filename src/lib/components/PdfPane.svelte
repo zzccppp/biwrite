@@ -55,6 +55,8 @@
     onexporttex: () => void;
     /** The same, into a new folder with the files the paper builds with. */
     onexportproject: () => void;
+    /** Diagnose and safely repair translated-PDF errors without editing source. */
+    ondiagnosemirror?: () => void;
   }
 
   let {
@@ -75,6 +77,7 @@
     fileLang,
     onexporttex,
     onexportproject,
+    ondiagnosemirror,
   }: Props = $props();
 
   let exportOpen = $state(false);
@@ -886,6 +889,16 @@
   {#if build && problemsOpen && (build.issues.length || build.outcome !== "ok")}
     <div class="problems">
       <div class="problems-bar">
+        {#if lang !== fileLang && ondiagnosemirror && (build.outcome !== "ok" || errors.length > 0)}
+          <button
+            class="btn small primary diagnose-btn"
+            onclick={ondiagnosemirror}
+            title={t("pdf.diagnoseMirrorTitle")}
+          >
+            {t("pdf.diagnoseMirror")}
+          </button>
+          <span class="spacer"></span>
+        {/if}
         <button class="link" onclick={() => void copyLog()}>{copiedLog ? t("pdf.logCopied") : t("pdf.copyLog")}</button>
         <button class="link" onclick={() => (showProblems = false)}>{t("pdf.fold")}</button>
       </div>
@@ -1120,11 +1133,17 @@
     position: sticky;
     top: -6px;
     display: flex;
+    align-items: center;
     justify-content: flex-end;
     gap: 14px;
     margin: -6px -12px 2px;
     padding: 4px 12px;
     background: var(--paper);
+  }
+  .diagnose-btn {
+    height: 22px;
+    padding: 0 9px 1px;
+    font-size: 12px;
   }
   .problems ul {
     list-style: none;

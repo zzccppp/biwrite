@@ -16,6 +16,7 @@ mod local_keys;
 mod log_commands;
 mod logging;
 mod materials;
+mod mirror_repair_commands;
 mod pairing;
 mod paper_view;
 mod project_copy;
@@ -274,6 +275,9 @@ pub fn run() {
             repair_commands::assist_fix,
             repair_commands::assist_check,
             repair_commands::assist_check_cancel,
+            mirror_repair_commands::assist_fix_mirror,
+            mirror_repair_commands::assist_apply_mirror_fix,
+            mirror_repair_commands::assist_revert_mirror_fix,
             tidy_commands::assist_tidy,
             assist_commands::assist_offer,
             assist_commands::attach_image,

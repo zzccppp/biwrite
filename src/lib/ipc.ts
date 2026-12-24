@@ -11,6 +11,8 @@ import type {
   PaperView,
   MissingImage,
   DownloadedImage,
+  AppliedMirrorFix,
+  ApplyMirrorFixRequest,
   AssistEvent,
   AssistRequest,
   AssistStarted,
@@ -42,6 +44,7 @@ import type {
   Range16,
   ReferenceView,
   RequestRecord,
+  RevertMirrorFixRequest,
   SavedView,
   SegmentState,
   SentencesView,
@@ -202,6 +205,15 @@ export const assistIpc = {
   cancel: (id: number) => invoke<void>("assist_cancel", { id }),
   /** Make the document compile: TeX's errors go to the model, a few rounds at most. */
   fix: (text: string, instruction: string) => invoke<AssistStarted>("assist_fix", { request: { text, instruction } }),
+  /** Diagnose and repair the translated (mirror) PDF without touching the source document. */
+  fixMirror: (text: string, document: number, instruction: string) =>
+    invoke<AssistStarted>("assist_fix_mirror", { request: { text, document, instruction } }),
+  /** Apply user-selected translated-PDF fixes to engine/cache (never source). */
+  applyMirrorFix: (request: ApplyMirrorFixRequest) =>
+    invoke<AppliedMirrorFix>("assist_apply_mirror_fix", { request }),
+  /** Revert applied translated-PDF fixes back to their prior translations and preamble. */
+  revertMirrorFix: (request: RevertMirrorFixRequest) =>
+    invoke<number>("assist_revert_mirror_fix", { request }),
   /** Check (and repair) an answer before it is applied; the result comes as an event. */
   check: (request: CheckRequest) => invoke<void>("assist_check", { request }),
   checkCancel: (id: number) => invoke<void>("assist_check_cancel", { id }),

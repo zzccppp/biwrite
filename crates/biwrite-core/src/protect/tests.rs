@@ -376,3 +376,23 @@ fn placeholders_in_a_translation_of_text_without_any_are_unknown() {
     assert_eq!(p.restore("⟦ 不是占位符").unwrap(), "⟦ 不是占位符");
     assert_eq!(p.restore("带 ⟦0⟧ 的译文").unwrap_err().unknown, [0]);
 }
+
+#[test]
+fn inline_math_environments_inside_prose_are_protected() {
+    let t = "We allocate \\begin{equation} B_0 = \\begin{cases} 0 & k=0 \\\\ 1 & k>0 \\end{cases} \\end{equation} here.";
+    assert_eq!(masked(t, Mode::Latex), "We allocate ⟦0⟧ here.");
+    assert_eq!(
+        protected(t, Mode::Latex),
+        ["\\begin{equation} B_0 = \\begin{cases} 0 & k=0 \\\\ 1 & k>0 \\end{cases} \\end{equation}"]
+    );
+    // Non-math environments stay unprotected prose.
+    assert_eq!(
+        masked("\\begin{quote}Hello.\\end{quote}", Mode::Latex),
+        "\\begin{quote}Hello.\\end{quote}"
+    );
+    // Unclosed math environment stays text rather than swallowing the paragraph.
+    assert_eq!(
+        masked("Before \\begin{equation} x = 1", Mode::Latex),
+        "Before \\begin{equation} x = 1"
+    );
+}

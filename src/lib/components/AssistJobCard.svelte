@@ -1,8 +1,8 @@
 <script lang="ts">
   import { type AssistJob, ACTION_LABEL, lineList } from "../assist.svelte";
-  import { t } from "../i18n.svelte";
+  import { language, t } from "../i18n.svelte";
   import { formatCount, formatDuration } from "../logFormat";
-  import type { AssistResult, FigureView, FixReport, TexError } from "../types";
+  import type { AssistResult, FigureView, FixReport, MirrorFixReport, TexError } from "../types";
   import FigurePreview from "./FigurePreview.svelte";
 
   interface Props {
@@ -17,6 +17,8 @@
     onswitch: (job: AssistJob) => void;
     /** Open another file of the project at a line. */
     onopenfile: (file: string, line: number) => void;
+    /** Focus a segment patch in the editor (or open its project file). */
+    onfocussegment?: (file: string, line: number, segmentId?: number) => void;
     /** Another accept or revert is under way: this card's wait. */
     held: boolean;
     /** Apply (in a LaTeX project after a build with the answer in it,
@@ -45,6 +47,7 @@
     elsewhere,
     onswitch,
     onopenfile,
+    onfocussegment,
     held,
     onaccept,
     oncancelcheck,
@@ -86,7 +89,23 @@
   const r = $derived(job.result);
   const unchanged = $derived(!!r?.revision && r.revision.trim() === job.target.text.trim());
   const preview = $derived(
-    job.action === "fix" ? t("assist.target.document") : job.target.text.replace(/\s+/g, " ").slice(0, 90),
+    job.action === "fix"
+      ? t("assist.target.document")
+      : job.action === "fix_mirror"
+        ? t("assist.target.mirrorPdf")
+        : job.target.text.replace(/\s+/g, " ").slice(0, 90),
+  );
+  const isZh = $derived(language.current === "zh");
+  let openOriginals = $state<Record<string, boolean>>({});
+  const mirrorSelectedCount = $derived.by(() => {
+    const mf = r?.mirrorFix;
+    if (!mf) return 0;
+    const segs = mf.segmentPatches.filter((p) => job.mirrorSelected[p.slotId]).length;
+    const pre = mf.preamblePatch && job.mirrorPreambleSelected ? 1 : 0;
+    return segs + pre;
+  });
+  const mirrorHasChanges = $derived(
+    !!(r?.mirrorFix && (r.mirrorFix.segmentPatches.length > 0 || r.mirrorFix.preamblePatch)),
   );
   /** The answer as it would be applied: repaired by the last check, if any. */
   const revision = $derived(job.check?.revision ?? r?.revision ?? null);
@@ -114,6 +133,24 @@
     if (f.before === 0) return others ? t("assist.fix.cleanHere", { n: others }) : t("assist.fix.clean");
     if (!f.errors.length) return t("assist.fix.passed", { n: f.before });
     return t("assist.fix.left", { n: f.before, left: f.errors.length });
+  }
+
+  function mirrorFixSummary(mf: MirrorFixReport): string {
+    if (mf.before === 0) {
+      return mf.inheritedErrors.length
+        ? t("assist.mirrorFix.inheritedOnly", { n: mf.inheritedErrors.length })
+        : t("assist.mirrorFix.clean");
+    }
+    if (!mf.remainingErrors.length) return t("assist.mirrorFix.passed", { n: mf.before });
+    return t("assist.mirrorFix.left", { n: mf.before, left: mf.remainingErrors.length });
+  }
+
+  function toggleOriginal(slotId: string): void {
+    openOriginals = { ...openOriginals, [slotId]: !openOriginals[slotId] };
+  }
+
+  function toggleSlot(slotId: string): void {
+    job.mirrorSelected = { ...job.mirrorSelected, [slotId]: !job.mirrorSelected[slotId] };
   }
 
   function where(e: TexError): string {
@@ -193,7 +230,7 @@
           >{expanded ? t("assist.hide") : t("assist.show")}</button
         >
       {/if}
-      {#if job.state === "applied" && job.applied && !stale}
+      {#if job.state === "applied" && (job.applied || job.mirrorApplied) && !stale}
         <button
           class="btn small"
           disabled={held}
@@ -289,18 +326,18 @@
         <p class="error">{t("assist.check.failed", { error: job.checkError })}</p>
       {/if}
       <div class="row">
-        {#if job.action === "fix" ? !!r.hunks.length : r.revision && !unchanged && job.action !== "ask"}
+        {#if job.action === "fix_mirror" ? mirrorHasChanges : job.action === "fix" ? !!r.hunks.length : r.revision && !unchanged && job.action !== "ask"}
           <button
             class="btn small primary"
-            disabled={job.applying || job.restarting || held}
+            disabled={job.applying || job.restarting || held || (job.action === "fix_mirror" && mirrorSelectedCount === 0)}
             title={held ? t("assist.waitAdopt") : undefined}
             onclick={() => onaccept(job)}
           >
-            {t("assist.accept")}
+            {job.action === "fix_mirror" ? t("assist.mirrorFix.applyRebuild") : t("assist.accept")}
           </button>
         {/if}
         <button class="btn small" disabled={job.restarting} onclick={() => onagain(job)}>{t("assist.again")}</button>
-        {#if (revision || r.answer) && job.action !== "fix"}
+        {#if (revision || r.answer) && job.action !== "fix" && job.action !== "fix_mirror"}
           <button class="btn small" onclick={() => copy(revision ?? r.answer ?? "")}>
             {copied ? t("assist.copied") : t("assist.copy")}
           </button>
@@ -331,6 +368,136 @@
       <h4 class="smallcaps">{t("assist.answer")}</h4>
       <p class="answer">{r.answer}</p>
     </section>
+  {/if}
+
+  {#if job.action === "fix_mirror" && r.mirrorFix}
+    {@const mf = r.mirrorFix}
+    {@const diagLines = isZh ? (mf.diagnosisZh.length ? mf.diagnosisZh : mf.diagnosisEn) : (mf.diagnosisEn.length ? mf.diagnosisEn : mf.diagnosisZh)}
+    <div class="mirror-head">
+      <span class="safe-badge">{t("assist.mirrorFix.sourceUntouched")}</span>
+      <span class="engine-badge">{mf.engine}</span>
+    </div>
+    <p class="note">{mirrorFixSummary(mf)}</p>
+
+    {#if diagLines.length}
+      <section class="changes">
+        <h4 class="smallcaps">{t("assist.mirrorFix.diagnosis")}</h4>
+        <ul lang={isZh ? "zh-CN" : "en"}>{#each diagLines as line, i (i)}<li>{line}</li>{/each}</ul>
+      </section>
+    {/if}
+
+    {#if mf.segmentPatches.length}
+      {@const selectedSegs = mf.segmentPatches.filter((p) => job.mirrorSelected[p.slotId]).length}
+      <section class="mirror-patches">
+        <h4 class="smallcaps">
+          {t("assist.mirrorFix.segmentPatches", { selected: selectedSegs, total: mf.segmentPatches.length })}
+        </h4>
+        {#each mf.segmentPatches as patch (patch.slotId)}
+          {@const reason = isZh ? (patch.reasonZh || patch.reasonEn) : (patch.reasonEn || patch.reasonZh)}
+          <div class="patch-item" class:unchecked={!job.mirrorSelected[patch.slotId]}>
+            <div class="patch-head">
+              <label class="patch-check">
+                <input
+                  type="checkbox"
+                  checked={!!job.mirrorSelected[patch.slotId]}
+                  disabled={finished}
+                  onchange={() => toggleSlot(patch.slotId)}
+                />
+                <button
+                  type="button"
+                  class="file"
+                  onclick={() => onfocussegment?.(patch.file, patch.sourceLine, patch.segmentId)}
+                >
+                  {patch.file} #{patch.ordinal} (L{patch.sourceLine})
+                </button>
+              </label>
+              {#if patch.safe}
+                <span class="guard-ok">{t("assist.mirrorFix.guardOk")}</span>
+              {/if}
+              <button type="button" class="link small-link" onclick={() => toggleOriginal(patch.slotId)}>
+                {openOriginals[patch.slotId] ? t("assist.mirrorFix.hideOriginal") : t("assist.mirrorFix.showOriginal")}
+              </button>
+            </div>
+            {#if reason}<p class="patch-reason">{reason}</p>{/if}
+            {#if openOriginals[patch.slotId]}
+              <pre class="code orig-box">{patch.original}</pre>
+            {/if}
+            <pre class="code diff">{#each patch.diff as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}</pre>
+            {#if patch.warnings.length}
+              <ul class="guard-warns">
+                {#each patch.warnings as w, wi (wi)}
+                  <li>{isZh ? w.messageZh : w.messageEn}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/each}
+      </section>
+    {/if}
+
+    {#if mf.preamblePatch}
+      {@const pp = mf.preamblePatch}
+      {@const preReason = isZh ? (pp.reasonZh || pp.reasonEn) : (pp.reasonEn || pp.reasonZh)}
+      <section class="mirror-patches">
+        <div class="patch-item" class:unchecked={!job.mirrorPreambleSelected}>
+          <div class="patch-head">
+            <label class="patch-check">
+              <input
+                type="checkbox"
+                checked={job.mirrorPreambleSelected}
+                disabled={finished}
+                onchange={() => (job.mirrorPreambleSelected = !job.mirrorPreambleSelected)}
+              />
+              <span class="smallcaps">{t("assist.mirrorFix.preamblePatch")}</span>
+            </label>
+          </div>
+          <p class="note">{t("assist.mirrorFix.preambleNote")}</p>
+          {#if preReason}<p class="patch-reason">{preReason}</p>{/if}
+          <pre class="code diff">{#each pp.diff as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}</pre>
+          {#if pp.warnings.length}
+            <ul class="guard-warns">
+              {#each pp.warnings as w, wi (wi)}<li>{isZh ? w.messageZh : w.messageEn}</li>{/each}
+            </ul>
+          {/if}
+        </div>
+      </section>
+    {/if}
+
+    {#if mf.remainingErrors.length}
+      <section>
+        <h4 class="smallcaps">{t("assist.mirrorFix.remaining")}</h4>
+        <ul class="errors">
+          {#each mf.remainingErrors.slice(0, 6) as ce, i (i)}<li>{where(ce.error)}{ce.error.message}</li>{/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if mf.inheritedErrors.length}
+      <section>
+        <h4 class="smallcaps">{t("assist.mirrorFix.inherited")}</h4>
+        <ul class="errors">
+          {#each mf.inheritedErrors.slice(0, 8) as e, i (i)}
+            <li>
+              {#if e.file}
+                <button class="file" onclick={() => onopenfile(e.file ?? "", e.line ?? e.fileLine ?? 0)}>
+                  {e.file}{e.line || e.fileLine ? `:${e.line ?? e.fileLine}` : ""}
+                </button>
+              {/if}
+              {e.message}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if mf.translationNotes.length}
+      <section>
+        <h4 class="smallcaps">{t("assist.mirrorFix.notes")}</h4>
+        <ul class="errors">
+          {#each mf.translationNotes.slice(0, 6) as note, i (i)}<li>{note}</li>{/each}
+        </ul>
+      </section>
+    {/if}
   {/if}
 
   {#if job.action === "fix" && r.fix}
@@ -414,7 +581,7 @@
     {/if}
   {/if}
 
-  {#if r.changesZh.length || r.changesEn.length}
+  {#if job.action !== "fix_mirror" && (r.changesZh.length || r.changesEn.length)}
     <section class="changes">
       <h4 class="smallcaps">{t("assist.changes")}</h4>
       {#if r.changesZh.length}
@@ -628,16 +795,98 @@
     color: var(--ink-2);
     overflow-wrap: anywhere;
   }
-  .errors .file {
+  .errors .file,
+  .patch-check .file {
     margin-right: 6px;
     padding: 0;
     border: 0;
     background: transparent;
     font: inherit;
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--accent);
     text-decoration: underline dotted;
     text-underline-offset: 3px;
     cursor: pointer;
+  }
+  .mirror-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .safe-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: #2f7a49;
+    background: color-mix(in srgb, #2f7a49 12%, transparent);
+    border: 1px solid color-mix(in srgb, #2f7a49 30%, transparent);
+    border-radius: 999px;
+    padding: 1px 7px;
+  }
+  .engine-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--paper-2);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 0 5px;
+  }
+  .mirror-patches {
+    display: grid;
+    gap: 8px;
+  }
+  .patch-item {
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    padding: 6px 8px;
+    display: grid;
+    gap: 4px;
+    background: var(--paper);
+  }
+  .patch-item.unchecked {
+    opacity: 0.55;
+  }
+  .patch-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .patch-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    margin-right: auto;
+  }
+  .guard-ok {
+    font-size: 11px;
+    color: #2f7a49;
+  }
+  .small-link {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--accent);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .patch-reason {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .orig-box {
+    opacity: 0.85;
+    border-left: 2px solid var(--rule-strong);
+  }
+  .guard-warns {
+    margin: 2px 0 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--error);
   }
   .note {
     margin: 0;

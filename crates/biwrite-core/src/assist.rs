@@ -43,6 +43,9 @@ pub enum Action {
     /// Make the document compile: fix the errors TeX reports (see
     /// [`crate::repair`], which builds its prompt).
     Fix,
+    /// Diagnose and repair the translated (mirror) PDF without altering the
+    /// source document (see [`crate::mirror_repair`]).
+    FixMirror,
 }
 
 impl Action {
@@ -56,6 +59,7 @@ impl Action {
             Self::Mirror => "mirror",
             Self::Write => "write",
             Self::Fix => "fix",
+            Self::FixMirror => "fix_mirror",
         }
     }
 
@@ -88,7 +92,7 @@ impl Action {
                 "knowledge/paper-anatomy.md",
                 "knowledge/storytelling.md",
             ],
-            Self::Fix => &[],
+            Self::Fix | Self::FixMirror => &[],
         }
     }
 
@@ -426,8 +430,8 @@ pub fn build(req: &Request<'_>, skill: &Skill) -> Prompt {
         Action::Write => format!(
             "Write new {kind} in {src} as <instruction> asks: the content, how many paragraphs and how long they are. It is inserted after the text in <target>, so it continues from there (<target> may be empty). Follow the rules. Write about the author's subject as the instruction and the context give it, and never invent results, numbers or citations the author did not give: leave a clearly marked placeholder such as [result] instead."
         ),
-        // Built by `repair::fix_prompt` instead.
-        Action::Fix => String::new(),
+        // Built by `repair::fix_prompt` / `mirror_repair::fix_prompt` instead.
+        Action::Fix | Action::FixMirror => String::new(),
     };
     user.push_str(&task);
     if req.document.is_some() || req.before.is_some() || req.after.is_some() {
@@ -493,7 +497,7 @@ pub fn build(req: &Request<'_>, skill: &Skill) -> Prompt {
         Action::Write => format!(
             "\n\nReply in exactly this form:\n<revision>\nthe new text in {src}, paragraphs separated by a blank line\n</revision>\n<translation>\na faithful {other} translation, paragraph for paragraph, separated the same way\n</translation>\n<changes_zh>\nat most three short lines in Chinese on what the text says and which features of the references it follows\n</changes_zh>\n<changes_en>\nthe same in English\n</changes_en>"
         ),
-        Action::Fix => String::new(),
+        Action::Fix | Action::FixMirror => String::new(),
     };
     user.push_str(&format);
     Prompt {

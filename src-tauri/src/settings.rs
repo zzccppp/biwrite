@@ -225,6 +225,11 @@ pub struct AppSettings {
     /// build (the model fits an answer, judges the preamble lines a revert
     /// may take out); off, they apply and revert as they are.
     pub assisted_apply: bool,
+    /// Mirror-only LaTeX preamble compatibility lines per project root path
+    /// (injected ONLY when building the translated PDF or exporting the
+    /// translated `.tex`, never written to the source `.tex`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mirror_preamble: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +281,7 @@ impl Default for AppSettings {
             stopped_keys: BTreeMap::new(),
             pairs: BTreeMap::new(),
             assisted_apply: true,
+            mirror_preamble: BTreeMap::new(),
             keep_file: false,
         }
     }

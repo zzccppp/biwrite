@@ -30,6 +30,8 @@ const SKIP_ENVS: &[(&str, SkipReason)] = &[
     ("equation", SkipReason::Math),
     ("align", SkipReason::Math),
     ("alignat", SkipReason::Math),
+    ("xalignat", SkipReason::Math),
+    ("xxalignat", SkipReason::Math),
     ("gather", SkipReason::Math),
     ("multline", SkipReason::Math),
     ("flalign", SkipReason::Math),
@@ -37,6 +39,31 @@ const SKIP_ENVS: &[(&str, SkipReason)] = &[
     ("displaymath", SkipReason::Math),
     ("math", SkipReason::Math),
     ("subequations", SkipReason::Math),
+    ("empheq", SkipReason::Math),
+    ("IEEEeqnarray", SkipReason::Math),
+    ("dmath", SkipReason::Math),
+    ("dgroup", SkipReason::Math),
+    ("dseries", SkipReason::Math),
+    ("darray", SkipReason::Math),
+    ("numcases", SkipReason::Math),
+    ("subnumcases", SkipReason::Math),
+    ("cases", SkipReason::Math),
+    ("dcases", SkipReason::Math),
+    ("rcases", SkipReason::Math),
+    ("drcases", SkipReason::Math),
+    ("aligned", SkipReason::Math),
+    ("alignedat", SkipReason::Math),
+    ("gathered", SkipReason::Math),
+    ("split", SkipReason::Math),
+    ("matrix", SkipReason::Math),
+    ("pmatrix", SkipReason::Math),
+    ("bmatrix", SkipReason::Math),
+    ("Bmatrix", SkipReason::Math),
+    ("vmatrix", SkipReason::Math),
+    ("Vmatrix", SkipReason::Math),
+    ("smallmatrix", SkipReason::Math),
+    ("psmallmatrix", SkipReason::Math),
+    ("bsmallmatrix", SkipReason::Math),
     ("tabular", SkipReason::Table),
     ("tabularx", SkipReason::Table),
     ("tabulary", SkipReason::Table),
@@ -139,6 +166,47 @@ const MARKUP_DECLARATIONS: &[&str] = &[
     "backmatter",
     "balance",
     "FloatBarrier",
+    "begingroup",
+    "endgroup",
+    "allowdisplaybreaks",
+    "displaystyle",
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+    "selectfont",
+];
+
+/// Non-prose layout/sizing commands and how many required `{…}` parameter
+/// arguments they take before a wrapped environment or display math block
+/// (e.g. `\resizebox{\linewidth}{!}{\begin{tabular}…}`).
+const WRAPPER_WITH_ARGS: &[(&str, usize)] = &[
+    ("setlength", 2),
+    ("addtolength", 2),
+    ("setcounter", 2),
+    ("addtocounter", 2),
+    ("stepcounter", 1),
+    ("refstepcounter", 1),
+    ("vspace", 1),
+    ("hspace", 1),
+    ("fontsize", 2),
+    ("color", 1),
+    ("textcolor", 1),
+    ("pagecolor", 1),
+    ("scalebox", 1),
+    ("resizebox", 2),
+    ("adjustbox", 1),
+    ("rotatebox", 1),
+    ("raisebox", 1),
+    ("parbox", 1),
+    ("linespread", 1),
+    ("setstretch", 1),
+    ("label", 1),
+    ("numberwithin", 2),
+    ("fontfamily", 1),
+    ("fontseries", 1),
+    ("fontshape", 1),
+    ("fontencoding", 1),
+    ("usefont", 4),
 ];
 
 /// Caption commands inside floats.
@@ -170,23 +238,13 @@ pub(super) fn segment(text: &str) -> Vec<Segment> {
             b.skip_line(SkipReason::Comment, line.range());
         } else if let Some((level, content)) = heading(line) {
             b.heading(level, line.range(), content);
-        } else if let Some(env) = begin_env(t) {
-            let end = env_end(&all, i, env);
-            match env_kind(env) {
-                EnvKind::Skip(reason) => b.skipped(reason, line.start..all[end].end),
-                EnvKind::Float => float(text, &all[i..=end], &mut b),
-                EnvKind::Other if is_markup_line(t) => {
-                    b.skip_line(SkipReason::Markup, line.range())
-                }
-                EnvKind::Other => b.line(line),
+        } else if let Some(block) = wrapped_block(&all, i) {
+            match block.kind {
+                WrappedKind::Skip(reason) => b.skipped(reason, line.start..all[block.end].end),
+                WrappedKind::Float => float(text, &all[i..=block.end], &mut b),
+                WrappedKind::MarkupLine => b.skip_line(SkipReason::Markup, line.range()),
             }
-            if !matches!(env_kind(env), EnvKind::Other) {
-                i = end + 1;
-                continue;
-            }
-        } else if let Some(end) = display_math(&all, i) {
-            b.skipped(SkipReason::Math, line.start..all[end].end);
-            i = end + 1;
+            i = block.end + 1;
             continue;
         } else if let Some(content_start) = item(line) {
             b.item(line, content_start);
@@ -225,10 +283,360 @@ fn env_kind(env: &str) -> EnvKind {
     }
 }
 
-/// Name of the environment begun at the start of `t` (`\begin{name}`).
-fn begin_env(t: &str) -> Option<&str> {
-    let rest = t.strip_prefix("\\begin{")?;
-    rest.find('}').map(|end| &rest[..end])
+enum WrappedKind {
+    Skip(SkipReason),
+    Float,
+    MarkupLine,
+}
+
+struct WrappedBlock {
+    kind: WrappedKind,
+    end: usize,
+}
+
+enum WrapperPrefix<'a> {
+    /// Wrapper tokens (possibly empty) immediately followed by `\begin{env}`.
+    BeginEnv {
+        env: &'a str,
+        begin_at: usize,
+        open_braces: usize,
+        open_groups: usize,
+    },
+    /// Wrapper tokens (possibly empty) immediately followed by `\[` or `$$`.
+    DisplayMath {
+        opener: &'static str,
+        closer: &'static str,
+        math_at: usize,
+        open_braces: usize,
+        open_groups: usize,
+    },
+    /// Line holds only wrapper openers (`{`, `{\smalleq`, `\begingroup`, …)
+    /// that may wrap an environment or display math on a following line.
+    OpenOnly {
+        open_braces: usize,
+        open_groups: usize,
+    },
+}
+
+/// Detect an environment or display math block starting on line `i`, either
+/// directly (`\begin{equation}`, `\[`) or wrapped in non-prose formatting
+/// groups/declarations on the same line (`{\smalleq\begin{equation}`) or on
+/// immediately preceding wrapper lines (`{\smalleq\n\begin{equation}`).
+fn wrapped_block(all: &[Line<'_>], i: usize) -> Option<WrappedBlock> {
+    match scan_wrapper_prefix(all[i].text)? {
+        WrapperPrefix::BeginEnv {
+            env,
+            begin_at,
+            open_braces,
+            open_groups,
+        } => match env_kind(env) {
+            EnvKind::Skip(reason) => {
+                let end = finish_env(all, i, env, open_braces, open_groups);
+                Some(WrappedBlock {
+                    kind: WrappedKind::Skip(reason),
+                    end,
+                })
+            }
+            EnvKind::Float => {
+                let end = finish_env(all, i, env, open_braces, open_groups);
+                Some(WrappedBlock {
+                    kind: WrappedKind::Float,
+                    end,
+                })
+            }
+            EnvKind::Other => {
+                let tail = &all[i].text[begin_at..];
+                is_markup_line(tail).then_some(WrappedBlock {
+                    kind: WrappedKind::MarkupLine,
+                    end: i,
+                })
+            }
+        },
+        WrapperPrefix::DisplayMath {
+            opener,
+            closer,
+            math_at,
+            open_braces,
+            open_groups,
+        } => {
+            let end = finish_display_math(all, i, math_at, opener, closer, open_braces, open_groups);
+            Some(WrappedBlock {
+                kind: WrappedKind::Skip(SkipReason::Math),
+                end,
+            })
+        }
+        WrapperPrefix::OpenOnly {
+            mut open_braces,
+            mut open_groups,
+        } => {
+            // Look ahead past blank/comment/markup/additional wrapper lines:
+            // only treat the opener as a wrapper if a skipped/float/display-math
+            // block directly follows (so `{\em Some prose\n}` stays prose).
+            let mut k = i + 1;
+            while k < all.len() {
+                let line = &all[k];
+                let t = line.text.trim_start();
+                if line.is_blank() || t.starts_with('%') {
+                    k += 1;
+                    continue;
+                }
+                match scan_wrapper_prefix(line.text) {
+                    Some(WrapperPrefix::BeginEnv {
+                        env,
+                        open_braces: b,
+                        open_groups: g,
+                        ..
+                    }) => match env_kind(env) {
+                        EnvKind::Skip(reason) => {
+                            let end = finish_env(all, k, env, open_braces + b, open_groups + g);
+                            return Some(WrappedBlock {
+                                kind: WrappedKind::Skip(reason),
+                                end,
+                            });
+                        }
+                        EnvKind::Float => {
+                            let end = finish_env(all, k, env, open_braces + b, open_groups + g);
+                            return Some(WrappedBlock {
+                                kind: WrappedKind::Float,
+                                end,
+                            });
+                        }
+                        EnvKind::Other => return None,
+                    },
+                    Some(WrapperPrefix::DisplayMath {
+                        opener,
+                        closer,
+                        math_at,
+                        open_braces: b,
+                        open_groups: g,
+                    }) => {
+                        let end = finish_display_math(
+                            all,
+                            k,
+                            math_at,
+                            opener,
+                            closer,
+                            open_braces + b,
+                            open_groups + g,
+                        );
+                        return Some(WrappedBlock {
+                            kind: WrappedKind::Skip(SkipReason::Math),
+                            end,
+                        });
+                    }
+                    Some(WrapperPrefix::OpenOnly {
+                        open_braces: b,
+                        open_groups: g,
+                    }) => {
+                        open_braces += b;
+                        open_groups += g;
+                        k += 1;
+                    }
+                    None if is_markup_line(t) => k += 1,
+                    None => return None,
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Scan non-prose wrapper tokens (`{`, `\smalleq`, `\small`, `\begingroup`,
+/// `\setlength{…}{…}`, `\resizebox{…}{…}{`, …) at the start of `line` up to
+/// `\begin{env}`, `\[`, `$$`, or the end of the uncommented line. Returns
+/// `None` if any prose or unknown braced argument precedes the construct.
+fn scan_wrapper_prefix(line: &str) -> Option<WrapperPrefix<'_>> {
+    let code = strip_comment(line);
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    let mut open_braces = 0usize;
+    let mut open_groups = 0usize;
+    loop {
+        i = skip_ws(code, i);
+        if i >= bytes.len() {
+            return (open_braces > 0 || open_groups > 0).then_some(WrapperPrefix::OpenOnly {
+                open_braces,
+                open_groups,
+            });
+        }
+        if let Some(rest) = code[i..].strip_prefix("\\begin{") {
+            let close = rest.find('}')?;
+            return Some(WrapperPrefix::BeginEnv {
+                env: &rest[..close],
+                begin_at: i,
+                open_braces,
+                open_groups,
+            });
+        }
+        if code[i..].starts_with("\\[") {
+            return Some(WrapperPrefix::DisplayMath {
+                opener: "\\[",
+                closer: "\\]",
+                math_at: i,
+                open_braces,
+                open_groups,
+            });
+        }
+        if code[i..].starts_with("$$") {
+            return Some(WrapperPrefix::DisplayMath {
+                opener: "$$",
+                closer: "$$",
+                math_at: i,
+                open_braces,
+                open_groups,
+            });
+        }
+        match bytes[i] {
+            b'{' => {
+                open_braces += 1;
+                i += 1;
+            }
+            b'\\' => {
+                let name_end = i
+                    + 1
+                    + code[i + 1..]
+                        .bytes()
+                        .take_while(|c| c.is_ascii_alphabetic() || *c == b'@')
+                        .count();
+                if name_end == i + 1 {
+                    return None;
+                }
+                let name = &code[i + 1..name_end];
+                i = name_end;
+                if bytes.get(i) == Some(&b'*') {
+                    i += 1;
+                }
+                if name == "begingroup" {
+                    open_groups += 1;
+                }
+                i = skip_optional_brackets(code, i)?;
+                if let Some(&(_, required)) = WRAPPER_WITH_ARGS.iter().find(|(n, _)| *n == name) {
+                    for _ in 0..required {
+                        let j = skip_ws(code, i);
+                        if bytes.get(j) != Some(&b'{') {
+                            return None;
+                        }
+                        i = matching(code, j, b'{', b'}')? + 1;
+                        i = skip_optional_brackets(code, i)?;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn skip_optional_brackets(code: &str, mut i: usize) -> Option<usize> {
+    let bytes = code.as_bytes();
+    loop {
+        let j = skip_ws(code, i);
+        if bytes.get(j) != Some(&b'[') {
+            return Some(i);
+        }
+        i = matching(code, j, b'[', b']')? + 1;
+    }
+}
+
+/// Closing line of environment `env` started on line `start`, absorbing any
+/// matching wrapper closers (`}`, `}%`, `\endgroup`) on that line or directly
+/// following lines.
+fn finish_env(
+    all: &[Line<'_>],
+    start: usize,
+    env: &str,
+    open_braces: usize,
+    open_groups: usize,
+) -> usize {
+    let end = env_end(all, start, env);
+    let close_tag = format!("\\end{{{env}}}");
+    let code = strip_comment(all[end].text);
+    let after = code
+        .rfind(&close_tag)
+        .map_or("", |pos| &code[pos + close_tag.len()..]);
+    absorb_wrapper_closers(all, end, after, open_braces, open_groups)
+}
+
+/// Closing line of `\[ .. \]` or `$$ .. $$` started at byte `math_at` on line
+/// `start`, absorbing matching wrapper closers.
+fn finish_display_math(
+    all: &[Line<'_>],
+    start: usize,
+    math_at: usize,
+    opener: &str,
+    closer: &str,
+    open_braces: usize,
+    open_groups: usize,
+) -> usize {
+    let first = strip_comment(all[start].text);
+    let after_open = math_at + opener.len();
+    if let Some(pos) = first[after_open..].find(closer) {
+        let after = &first[after_open + pos + closer.len()..];
+        return absorb_wrapper_closers(all, start, after, open_braces, open_groups);
+    }
+    let end = all[start + 1..]
+        .iter()
+        .position(|l| strip_comment(l.text).contains(closer))
+        .map_or(all.len() - 1, |p| start + 1 + p);
+    let code = strip_comment(all[end].text);
+    let after = code
+        .rfind(closer)
+        .map_or("", |pos| &code[pos + closer.len()..]);
+    absorb_wrapper_closers(all, end, after, open_braces, open_groups)
+}
+
+/// Count wrapper closers (`}`, `\endgroup`) already present in `after_close`
+/// on line `end`, then absorb any immediately following pure closer lines that
+/// close remaining `open_braces` / `open_groups`.
+fn absorb_wrapper_closers(
+    all: &[Line<'_>],
+    mut end: usize,
+    after_close: &str,
+    mut open_braces: usize,
+    mut open_groups: usize,
+) -> usize {
+    if let Some((b, g)) = count_wrapper_closers(after_close) {
+        open_braces = open_braces.saturating_sub(b);
+        open_groups = open_groups.saturating_sub(g);
+    }
+    while (open_braces > 0 || open_groups > 0) && end + 1 < all.len() {
+        let next = strip_comment(all[end + 1].text);
+        let Some((b, g)) = count_wrapper_closers(next) else {
+            break;
+        };
+        if (b == 0 && g == 0) || b > open_braces || g > open_groups {
+            break;
+        }
+        open_braces -= b;
+        open_groups -= g;
+        end += 1;
+    }
+    end
+}
+
+/// If `code` (already comment-stripped) contains only whitespace, `}`, and
+/// `\endgroup`, return `(braces, groups)`.
+fn count_wrapper_closers(code: &str) -> Option<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    let mut braces = 0usize;
+    let mut groups = 0usize;
+    loop {
+        i = skip_ws(code, i);
+        if i >= bytes.len() {
+            return Some((braces, groups));
+        }
+        if bytes[i] == b'}' {
+            braces += 1;
+            i += 1;
+        } else if let Some(rest) = code[i..].strip_prefix("\\endgroup")
+            && !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '@')
+        {
+            groups += 1;
+            i += "\\endgroup".len();
+        } else {
+            return None;
+        }
+    }
 }
 
 /// Index of the line that closes the environment `env` begun on line `i`
@@ -260,26 +668,6 @@ fn strip_comment(line: &str) -> &str {
         i += 1;
     }
     line
-}
-
-/// `\[ .. \]` or `$$ .. $$` starting a line: index of the closing line.
-fn display_math(all: &[Line<'_>], i: usize) -> Option<usize> {
-    let t = all[i].text.trim_start();
-    let (opener, closer) = if t.starts_with("\\[") {
-        ("\\[", "\\]")
-    } else if t.starts_with("$$") {
-        ("$$", "$$")
-    } else {
-        return None;
-    };
-    if t[opener.len()..].contains(closer) {
-        return Some(i);
-    }
-    let end = all[i + 1..]
-        .iter()
-        .position(|l| l.text.contains(closer))
-        .map_or(all.len() - 1, |p| i + 1 + p);
-    Some(end)
 }
 
 /// Lines of a float: captions become caption segments, the rest is skipped.
@@ -373,10 +761,17 @@ fn is_markup_line(t: &str) -> bool {
     let bytes = t.as_bytes();
     let mut i = 0;
     let mut any = false;
+    let mut saw_end = false;
     loop {
         i = skip_ws(t, i);
         match bytes.get(i) {
             None | Some(b'%') => return any,
+            // Closing braces directly after `\end{…}` (e.g. `\end{itemize}}`
+            // or `\end{equation}}%`) close a formatting wrapper group.
+            Some(b'}') if saw_end => {
+                i += 1;
+                continue;
+            }
             Some(b'\\') => {}
             Some(_) => return false,
         }
@@ -411,6 +806,9 @@ fn is_markup_line(t: &str) -> bool {
                 Some(end) => i = end + 1,
                 None => return false,
             }
+        }
+        if name == "end" {
+            saw_end = true;
         }
         any = true;
     }

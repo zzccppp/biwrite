@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { escapeHtml, parseMacros, preambleOf, renderToHtml, splitMath, type MathPart } from "./math.ts";
+import { escapeHtml, parseMacros, preambleOf, renderToHtml, splitMath, unwrapMathBlock, type MathPart } from "./math.ts";
 
 /** Tags in `html` that could run script or navigate. */
 const unsafeTags = (html: string) =>
@@ -185,4 +185,18 @@ test("latex: verb, url and href arguments are not math", () => {
 test("rendering: LaTeX prose escapes show as characters", () => {
   assert.equal(renderToHtml(String.raw`提高了 5\% \& 更多 \\ 行`, "latex"), "提高了 5% &amp; 更多 \n 行");
   assert.equal(renderToHtml(String.raw`\textbf{x}`, "markdown"), String.raw`\textbf{x}`);
+});
+
+test("rendering: unwrapMathBlock strips sizing wrappers around skipped display math", () => {
+  const wrapped = String.raw`{\smalleq\begin{equation}
+\label{eq:app_spare}
+B_0 = h + \begin{cases} 0, & \text{if } k = 0 \\ 1, & \text{otherwise.} \end{cases}
+\end{equation}}%`;
+  const inner = unwrapMathBlock(wrapped);
+  assert.ok(inner.startsWith("\\begin{equation}"));
+  assert.ok(inner.endsWith("\\end{equation}"));
+  const html = renderToHtml(inner, "latex");
+  assert.ok(html.includes("katex-display"));
+  assert.ok(!html.includes("smalleq"));
+  assert.ok(!html.includes("math-error"), html);
 });

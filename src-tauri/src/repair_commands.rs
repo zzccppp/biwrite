@@ -338,6 +338,7 @@ async fn run_fix(
                     preamble_here: false,
                     hunks: repair::hunks(&request.text, &fixed.text),
                     fix: Some(fixed.report),
+                    mirror_fix: None,
                     figure: None,
                 }),
             },

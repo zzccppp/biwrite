@@ -823,6 +823,93 @@ impl Engine {
         self.inner.release(st);
     }
 
+    /// Replace the translation of segment `id` in the open document without
+    /// altering its source text, provided its current source hash matches
+    /// `expected_hash_hex`. Updates both live engine state and the persistent
+    /// cache, emits `segment-states`, and returns the previous translation for
+    /// one-click revert.
+    ///
+    /// When `allow_exact` is `false`, refuses to overwrite an `exact` seed
+    /// (which holds the author's original text after a language swap).
+    pub fn apply_translation_patch(
+        &self,
+        id: SegmentId,
+        expected_hash_hex: &str,
+        new_translation: &str,
+        allow_exact: bool,
+    ) -> Result<Option<String>, EngineError> {
+        let new_translation = new_translation.trim().to_owned();
+        if new_translation.is_empty() {
+            return Err(EngineError::NotTranslatable(id));
+        }
+        let mut st = self.inner.lock();
+        let seg = st.doc.get(id).ok_or(EngineError::UnknownSegment(id))?;
+        if !seg.kind().is_translatable() {
+            return Err(EngineError::NotTranslatable(id));
+        }
+        if seg.hash.to_hex() != expected_hash_hex {
+            return Err(EngineError::Stale);
+        }
+        let hash = seg.hash;
+        if !allow_exact
+            && st
+                .meta
+                .get(&id)
+                .is_some_and(|m| m.exact && m.translated_hash == Some(hash))
+        {
+            return Err(EngineError::Stale);
+        }
+        let source = seg.segment.content(st.doc.text()).to_owned();
+        let prev = st.meta.get(&id).and_then(|m| m.translation.clone());
+        let glossary_fp = st.glossary_fp(&source);
+        let key = st.cache_key(hash, glossary_fp);
+        if let Err(e) = self.inner.cache.put(&key, &new_translation) {
+            st.notices.push(e.to_string());
+        }
+        st.cancel(id);
+        st.held.remove(&id);
+        st.update(id, |m| {
+            m.exact = false;
+            m.placeholder = false;
+            m.glossary_fp = glossary_fp;
+            m.translation = Some(new_translation);
+            m.translated_hash = Some(hash);
+            m.translated_source = Some(source);
+            m.status = SegmentStatus::Translated;
+            m.partial = None;
+            m.error = None;
+            m.forced = false;
+            m.single = false;
+        });
+        self.emit_touched(st);
+        Ok(prev)
+    }
+
+    /// Replace a cached translation for an included project file's segment
+    /// (`source`, translated in `direction`) without modifying the file on
+    /// disk. Returns the previous cached translation for revert.
+    pub fn apply_cached_patch(
+        &self,
+        direction: Direction,
+        source: &str,
+        new_translation: &str,
+    ) -> Option<String> {
+        let trimmed = new_translation.trim();
+        if source.trim().is_empty() || trimmed.is_empty() {
+            return None;
+        }
+        let mut st = self.inner.lock();
+        let hash = ContentHash::of(source);
+        let fp = st.glossary_fp_toward(direction, source);
+        let key = st.cache_key_toward(direction, hash, fp);
+        let prev = self.inner.cache.get(&key).ok().flatten();
+        if let Err(e) = self.inner.cache.put(&key, trimmed) {
+            st.notices.push(e.to_string());
+        }
+        self.inner.release(st);
+        prev
+    }
+
     /// Segments sent together in one request (1: one per request). Only
     /// fresh translations are combined.
     pub fn set_batch_size(&self, n: usize) {

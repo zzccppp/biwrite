@@ -1,7 +1,7 @@
 <script lang="ts">
   import "katex/dist/katex.min.css";
   import { type MessageKey, t } from "../i18n.svelte";
-  import { type Macros, renderToHtml } from "../math";
+  import { type Macros, renderToHtml, unwrapMathBlock } from "../math";
   import { caretAt, charBack, placeOf, sentenceBounds, sentenceIndexAt, shownOffset, shownText } from "../sentences";
   import type { Mode, SegmentLayout, SegmentState, SentencePick, SkipReason } from "../types";
 
@@ -60,7 +60,7 @@
   // Escaped prose plus KaTeX output (trust: false): the only HTML ever injected.
   const html = $derived(text ? renderToHtml(text, mode, macros) : "");
   const isMath = $derived(kind.type === "skipped" && kind.reason === "math");
-  const mathHtml = $derived(isMath && expanded && source ? renderToHtml(source.trim(), mode, macros) : "");
+  const mathHtml = $derived(isMath && expanded && source ? renderToHtml(unwrapMathBlock(source), mode, macros) : "");
 
   const statusLabel: Record<typeof status, MessageKey> = {
     translated: "segment.status.translated",

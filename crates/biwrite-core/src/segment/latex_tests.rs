@@ -293,3 +293,102 @@ fn bibliography_entries_are_skipped() {
     let text = "Text.\n\n\\begin{thebibliography}{9}\n\\bibitem{a} A. Author. A title. 2020.\n\\end{thebibliography}";
     assert_eq!(kinds(text), [P, skip(SkipReason::Markup)]);
 }
+
+#[test]
+fn wrapped_equation_with_cases_segments_cleanly() {
+    let text = concat!(
+        "\\textbf{Reserve budget.}\n",
+        "Given the unpadded query $G_0^{\\mathrm{raw}}$ with $m_q$ active edges and visible demonstrations $\\mathcal{C}_{\\mathrm{vis}}$ with active-vertex deltas $\\Delta_d = |V(G_d^{\\mathrm{post}})| - |V(G_d^{\\mathrm{pre}})|$ and pre-step edge counts $m_d$, the budget function uses headroom $h = 2$ and allocates\n",
+        "{\\smalleq\\begin{equation}\n",
+        "\\label{eq:app_spare}\n",
+        "B_0(G_0^{\\mathrm{raw}}, \\mathcal{C}_{\\mathrm{vis}}) = h +\n",
+        "\\begin{cases}\n",
+        "  0, & \\text{if } k = 0 \\text{ or } \\max_{d} \\Delta_d \\le 0, \\\\\n",
+        "  1, & \\text{if } \\Delta_d = 1 \\text{ for all } d \\text{ and } m_d \\ne 1 \\text{ for some } d, \\\\\n",
+        "  \\max(1, m_q), & \\text{otherwise (for example edge subdivision, where } \\Delta_d = m_d\\text{)}.\n",
+        "\\end{cases}\n",
+        "\\end{equation}}%\n",
+        "Lemma~\\ref{lem:budget} shows that a budget computed from the visible inputs carries no information about the target beyond those inputs. ",
+        "In our stored GraphARC files, however, $B_0$ was computed once from all eight true demonstrations before the $k$-shot views were cut."
+    );
+    assert_segments(
+        text,
+        &[
+            r"P: \textbf{Reserve budget.}⏎Given the unpadded query",
+            r"-Math: {\smalleq\begin{equation}⏎\label{eq:app_spare}",
+            r"P: Lemma~\ref{lem:budget} shows that a budget computed",
+        ],
+    );
+    let segs = segment(text, Mode::Latex);
+    assert!(segs[0].content(text).ends_with("and allocates"));
+    assert!(segs[1].source(text).ends_with("\\end{equation}}%"));
+    assert!(segs[2].content(text).starts_with("Lemma~\\ref{lem:budget}"));
+    check_invariants(text, Mode::Latex);
+}
+
+#[test]
+fn wrapped_math_tables_and_multiline_groups() {
+    // Multiline wrapper group around display math.
+    let multiline = "Before\n{\\smalleq\n\\setlength{\\abovedisplayskip}{3pt}\n\\begin{align*}\n  a &= b\n\\end{align*}\n}%\nAfter.";
+    assert_segments(
+        multiline,
+        &[
+            "P: Before",
+            "-Math: {\\smalleq⏎\\setlength{\\abovedisplayskip}{3pt}",
+            "P: After.",
+        ],
+    );
+    check_invariants(multiline, Mode::Latex);
+
+    // \begingroup ... \endgroup wrapper.
+    let group = "Before\n\\begingroup\\small\\begin{equation}\n  x = 1\n\\end{equation}\n\\endgroup\nAfter.";
+    assert_eq!(kinds(group), [P, skip(SkipReason::Math), P]);
+    check_invariants(group, Mode::Latex);
+
+    // Wrapped \[ ... \] and $$ ... $$.
+    let bracket = "Before\n{\\smalleq\\[\n  x = 1\n\\]}%\nMiddle\n{\\small $$ y = 2 $$}\nAfter.";
+    assert_eq!(
+        kinds(bracket),
+        [P, skip(SkipReason::Math), P, skip(SkipReason::Math), P]
+    );
+    check_invariants(bracket, Mode::Latex);
+
+    // \resizebox / \scalebox around tabular.
+    let table = "Intro.\n\\resizebox{\\linewidth}{!}{\\begin{tabular}{cc}\n a & b \\\\\n\\end{tabular}}\nOutro.";
+    assert_eq!(kinds(table), [P, skip(SkipReason::Table), P]);
+    check_invariants(table, Mode::Latex);
+
+    // Additional top-level math environments.
+    for env in ["empheq", "IEEEeqnarray", "numcases", "dmath", "cases"] {
+        let s = format!("A.\n\\begin{{{env}}}\n  x = 1\n\\end{{{env}}}\nB.");
+        assert_eq!(kinds(&s), [P, skip(SkipReason::Math), P], "{env}");
+    }
+
+    // Wrapped Other environment (`itemize`) skips wrapper lines cleanly.
+    let list = "{\\small\\begin{itemize}\n  \\item One.\n\\end{itemize}}\nAfter.";
+    assert_segments(
+        list,
+        &[
+            "-Markup: {\\small\\begin{itemize}",
+            "P: One.",
+            "-Markup: \\end{itemize}}",
+            "P: After.",
+        ],
+    );
+    check_invariants(list, Mode::Latex);
+}
+
+#[test]
+fn prose_before_equation_or_multiline_prose_braces_are_never_swallowed() {
+    // Prose + equation on same line must stay translatable (protector masks the env).
+    let inline = "\\textbf{Reserve budget.} \\begin{equation} x = 1 \\end{equation}";
+    assert_eq!(kinds(inline), [P]);
+
+    // Multiline braced prose must keep its opening and closing braces inside the paragraph.
+    let braced_prose = "{\\em\nSome italicized\nparagraph.\n}\n\nNext.";
+    assert_segments(
+        braced_prose,
+        &["P: {\\em⏎Some italicized⏎paragraph.⏎}", "P: Next."],
+    );
+    check_invariants(braced_prose, Mode::Latex);
+}

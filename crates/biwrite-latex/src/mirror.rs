@@ -15,6 +15,12 @@ pub const EN_MIRROR_DIR: &str = ".biwrite/en";
 /// PDFs shown.
 pub const CHECK_DIR: &str = ".biwrite/check";
 
+/// Where a mirror (translated PDF) diagnosis/repair loop runs isolated builds.
+pub const CHECK_MIRROR_DIR: &str = ".biwrite/check-mirror";
+
+/// Where the source-language baseline check runs during mirror diagnosis.
+pub const CHECK_BASELINE_DIR: &str = ".biwrite/check-baseline";
+
 /// pdfTeX registers that XeTeX lacks, defined as plain counters when
 /// missing so `\pdfoutput=1` and the like do not stop the build.
 const PDFTEX_GUARD: &str = "\\ifdefined\\pdfoutput\\else\\newcount\\pdfoutput\\fi\
@@ -24,21 +30,67 @@ const PDFTEX_GUARD: &str = "\\ifdefined\\pdfoutput\\else\\newcount\\pdfoutput\\f
 /// and dates stay as the class sets them) loaded right before
 /// `\begin{document}`, on the same line.
 pub fn with_chinese(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 160);
+    with_chinese_compat(text, "").0
+}
+
+/// Like [`with_chinese`], also injecting optional mirror-only compatibility
+/// preamble lines (`extra_preamble`, never written to the source file) right
+/// before `\begin{document}`.
+///
+/// Returns `(prepared_text, added_lines, begin_doc_line_1based)`:
+/// - `added_lines` is how many extra newlines `extra_preamble` inserted before
+///   `\begin{document}` (0 when empty).
+/// - `begin_doc_line_1based` is the 1-based line of `\begin{document}` in the
+///   *original* `text` (so any TeX error on a line strictly after
+///   `begin_doc_line_1based + added_lines` maps back to `line - added_lines`
+///   in the composed mirror).
+pub fn with_chinese_compat(text: &str, extra_preamble: &str) -> (String, usize, Option<usize>) {
+    let extra = extra_preamble.trim();
+    let mut out = String::with_capacity(text.len() + extra.len() + 180);
     out.push_str(PDFTEX_GUARD);
-    if crate::cjk::supported(text) {
+    let needs_ctex = !crate::cjk::supported(text);
+    let begin_at = begin_document(text);
+    let begin_line = begin_at.map(|at| text[..at].matches('\n').count() + 1);
+    let Some(at) = begin_at else {
         out.push_str(text);
-        return out;
+        return (out, 0, None);
+    };
+    out.push_str(&text[..at]);
+    if needs_ctex {
+        out.push_str("\\usepackage[UTF8,scheme=plain]{ctex}");
     }
-    match begin_document(text) {
-        Some(at) => {
-            out.push_str(&text[..at]);
-            out.push_str("\\usepackage[UTF8,scheme=plain]{ctex}");
-            out.push_str(&text[at..]);
-        }
-        None => out.push_str(text),
+    let added_lines = if !extra.is_empty() {
+        out.push('\n');
+        out.push_str(extra);
+        out.push('\n');
+        extra.matches('\n').count() + 2
+    } else {
+        0
+    };
+    out.push_str(&text[at..]);
+    (out, added_lines, begin_line)
+}
+
+/// Inject optional mirror-only preamble compatibility lines without adding
+/// `ctex` (used for English mirrors of Chinese documents, if ever needed).
+pub fn with_compat_preamble(text: &str, extra_preamble: &str) -> (String, usize, Option<usize>) {
+    let extra = extra_preamble.trim();
+    if extra.is_empty() {
+        return (text.to_owned(), 0, begin_document(text).map(|at| text[..at].matches('\n').count() + 1));
     }
-    out
+    let begin_at = begin_document(text);
+    let begin_line = begin_at.map(|at| text[..at].matches('\n').count() + 1);
+    let Some(at) = begin_at else {
+        return (text.to_owned(), 0, None);
+    };
+    let mut out = String::with_capacity(text.len() + extra.len() + 8);
+    out.push_str(&text[..at]);
+    out.push('\n');
+    out.push_str(extra);
+    out.push('\n');
+    out.push_str(&text[at..]);
+    let added = extra.matches('\n').count() + 2;
+    (out, added, begin_line)
 }
 
 /// Byte offset of the first `\begin{document}` outside a comment.
@@ -197,6 +249,17 @@ mod tests {
         assert_eq!(with_chinese(doc), format!("{PDFTEX_GUARD}{doc}"));
         let doc = "\\documentclass{article}\n\\usepackage[UTF8]{ctex}\n\\begin{document}\n\\end{document}";
         assert!(!with_chinese(doc).contains("scheme=plain"));
+    }
+
+    #[test]
+    fn chinese_compat_preamble_reports_exact_line_shift() {
+        let (zh, added, begin_line) =
+            with_chinese_compat(DOC, "\\xeCJKsetup{CJKecglue={}}\n\\providecommand{\\foo}{}");
+        assert_eq!(begin_line, Some(5));
+        assert_eq!(added, 3);
+        assert_eq!(zh.lines().count(), DOC.lines().count() + added);
+        assert!(zh.contains("\\usepackage[UTF8,scheme=plain]{ctex}\n\\xeCJKsetup"));
+        assert!(zh.contains("\\providecommand{\\foo}{}\n\\begin{document}"));
     }
 
     #[test]

@@ -452,7 +452,7 @@ export const KIND_LABELS: Record<ProviderKind, string> = {
 
 // ── Writing assistant ────────────────────────────────────────────────
 
-export type AssistAction = "polish" | "edit" | "ask" | "figure" | "mirror" | "write" | "fix";
+export type AssistAction = "polish" | "edit" | "ask" | "figure" | "mirror" | "write" | "fix" | "fix_mirror";
 export type AssistScope = "target" | "neighbors" | "document";
 /** What a figure becomes in a LaTeX document: code, a PDF of its own, or a PowerPoint file and its PDF. */
 export type FigureFormat = "latex" | "pdf" | "pptx";
@@ -534,6 +534,8 @@ export interface AssistResult {
   hunks: Hunk[];
   /** How a fix went. */
   fix: FixReport | null;
+  /** How a translated-PDF diagnosis/repair went (source untouched). */
+  mirrorFix?: MirrorFixReport | null;
   /** A figure that is a file. */
   figure: FigureView | null;
 }
@@ -571,6 +573,108 @@ export interface FixReport {
   rounds: number;
   /** Changes whose lines were not found. */
   missed: number;
+}
+
+export type ErrorOrigin = "translation_segment" | "mirror_preamble" | "mirror_other" | "inherited_source";
+
+export interface ClassifiedError {
+  error: TexError;
+  origin: ErrorOrigin;
+  slotId?: string;
+}
+
+export type GuardrailCode =
+  | "protected_span_changed"
+  | "structure_broken"
+  | "content_truncated"
+  | "reverted_to_source"
+  | "unsafe_preamble";
+
+export interface GuardrailWarning {
+  code: GuardrailCode;
+  messageZh: string;
+  messageEn: string;
+  blocking: boolean;
+}
+
+export interface MirrorSegmentPatch {
+  slotId: string;
+  file: string;
+  ordinal: number;
+  segmentId?: number;
+  sourceHash: string;
+  sourceLine: number;
+  original: string;
+  oldTranslation: string;
+  newTranslation: string;
+  reasonZh: string;
+  reasonEn: string;
+  diff: DiffPart[];
+  warnings: GuardrailWarning[];
+  safe: boolean;
+}
+
+export interface MirrorPreamblePatch {
+  oldPreamble: string;
+  newPreamble: string;
+  reasonZh: string;
+  reasonEn: string;
+  diff: DiffPart[];
+  warnings: GuardrailWarning[];
+  safe: boolean;
+}
+
+export interface MirrorFixReport {
+  lang: PdfLang;
+  direction: Direction;
+  engine: string;
+  before: number;
+  remainingErrors: ClassifiedError[];
+  inheritedErrors: TexError[];
+  baselineClean: boolean | null;
+  hasPdf: boolean;
+  rounds: number;
+  diagnosisZh: string[];
+  diagnosisEn: string[];
+  segmentPatches: MirrorSegmentPatch[];
+  preamblePatch?: MirrorPreamblePatch | null;
+  translationNotes: string[];
+  untranslated: number;
+}
+
+export interface ApplySegmentPatch {
+  slotId: string;
+  segmentId?: number;
+  sourceHash: string;
+  original: string;
+  newTranslation: string;
+}
+
+export interface ApplyMirrorFixRequest {
+  direction: Direction;
+  patches: ApplySegmentPatch[];
+  preamble?: string | null;
+}
+
+export interface RevertSegmentRecord {
+  slotId: string;
+  segmentId?: number;
+  sourceHash: string;
+  original: string;
+  previousTranslation: string | null;
+}
+
+export interface AppliedMirrorFix {
+  appliedSegments: number;
+  skippedStale: string[];
+  revertRecords: RevertSegmentRecord[];
+  previousPreamble?: string | null;
+}
+
+export interface RevertMirrorFixRequest {
+  direction: Direction;
+  records: RevertSegmentRecord[];
+  restorePreamble?: string | null;
 }
 
 /** An answer checked (and repaired) before it is applied. */

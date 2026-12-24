@@ -167,6 +167,7 @@ export const messages = {
   "assist.action.mirror": { en: "Via translation", zh: "按译文改" },
   "assist.action.write": { en: "Write", zh: "仿写" },
   "assist.action.fix": { en: "Fix", zh: "语法修复" },
+  "assist.action.fix_mirror": { en: "Fix translated PDF", zh: "译文 PDF 修复" },
   "assist.scope.target": { en: "This text", zh: "仅目标" },
   "assist.scope.neighbors": { en: "With neighbours", zh: "含前后段" },
   "assist.scope.document": { en: "Whole document", zh: "全文" },
@@ -174,12 +175,17 @@ export const messages = {
   "assist.target": { en: "Target", zh: "目标" },
   "assist.target.selection": { en: "Selected text", zh: "选中的文字" },
   "assist.target.document": { en: "The whole document", zh: "整篇文档" },
+  "assist.target.mirrorPdf": { en: "Translated PDF (source read-only)", zh: "译文 PDF（原文只读）" },
   "assist.target.paragraph": { en: "Paragraph {n}", zh: "第 {n} 段" },
   "assist.target.none": {
     en: "Put the cursor in a paragraph or select text",
     zh: "把光标放进某一段，或选中一段文字",
   },
   "assist.placeholder.fix": { en: "Optional: what to fix", zh: "可选：要修的问题" },
+  "assist.placeholder.fix_mirror": {
+    en: "Optional: constraints or hints for diagnosing the translated PDF (source is never modified)",
+    zh: "可选：诊断译文 PDF 时的补充说明或约束（绝不修改原文）",
+  },
   "assist.placeholder.edit": {
     en: "How should it change? For example: shorter, state the dataset count",
     zh: "想怎么改？例如：再简洁一些，写明数据集个数",
@@ -278,6 +284,73 @@ export const messages = {
   "assist.fix.moved": {
     en: "The document changed, and some changes no longer find their place. Run the fix again.",
     zh: "文档改过，有的修改找不到原处，请重新修复。",
+  },
+  "assist.mirrorFix.sourceUntouched": { en: "Source untouched", zh: "原文零改动" },
+  "assist.mirrorFix.clean": {
+    en: "The translated PDF compiled cleanly in the sandbox with no errors.",
+    zh: "译文版 PDF 沙盒编译通过，没有错误。",
+  },
+  "assist.mirrorFix.inheritedOnly": {
+    en: "All {n} errors already exist in the source document (not introduced by translation). The source was left untouched.",
+    zh: "检测到的 {n} 个错误均已存在于原文中（并非译文引入），为保护原文质量未自动修改。",
+  },
+  "assist.mirrorFix.passed": {
+    en: "Verified in sandbox: {n} errors → 0 errors.",
+    zh: "沙盒编译验证通过：原有 {n} 个错误已全部修复。",
+  },
+  "assist.mirrorFix.left": {
+    en: "Sandbox check: {n} errors → {left} remaining.",
+    zh: "沙盒编译验证：原有 {n} 个错误，修复后还剩 {left} 个。",
+  },
+  "assist.mirrorFix.diagnosis": { en: "Root-cause diagnosis", zh: "根因诊断" },
+  "assist.mirrorFix.segmentPatches": {
+    en: "Translation fixes ({selected}/{total} selected)",
+    zh: "译文修复建议（已选 {selected}/{total} 项）",
+  },
+  "assist.mirrorFix.preamblePatch": {
+    en: "Mirror-only preamble compatibility",
+    zh: "译文专用导言区兼容补丁",
+  },
+  "assist.mirrorFix.preambleNote": {
+    en: "Applied only when compiling or exporting the translated PDF/.tex; never written to the source file.",
+    zh: "仅作用于译文 PDF 编译与译文 .tex 导出，绝不写入原文文件。",
+  },
+  "assist.mirrorFix.showOriginal": { en: "Source", zh: "原文对照" },
+  "assist.mirrorFix.hideOriginal": { en: "Hide source", zh: "收起原文" },
+  "assist.mirrorFix.guardOk": { en: "Math & citations intact", zh: "公式与引用完整" },
+  "assist.mirrorFix.remaining": { en: "Remaining errors", zh: "剩余错误" },
+  "assist.mirrorFix.inherited": {
+    en: "Pre-existing source errors (untouched)",
+    zh: "原文已有错误（未改动）",
+  },
+  "assist.mirrorFix.notes": { en: "Translation pipeline notes", zh: "翻译状态提示" },
+  "assist.mirrorFix.applyRebuild": {
+    en: "Apply selected & rebuild PDF",
+    zh: "应用所选修复并重编 PDF",
+  },
+  "assist.mirrorFix.appliedNote": {
+    en: "Applied {n} translation fix(es) — source untouched.",
+    zh: "已应用 {n} 处译文修复（原文零改动）。",
+  },
+  "assist.mirrorFix.appliedPreamble": {
+    en: "Applied mirror-only preamble compatibility patch — source untouched.",
+    zh: "已应用译文编译兼容补丁（原文零改动）。",
+  },
+  "assist.mirrorFix.skippedStale": {
+    en: "{n} segment(s) were edited meanwhile and skipped: {slots}.",
+    zh: "有 {n} 个段落在诊断期间已修改，已自动跳过：{slots}。",
+  },
+  "assist.mirrorFix.reverted": {
+    en: "Reverted translated-PDF fixes.",
+    zh: "已撤销译文修复，恢复修复前的译文。",
+  },
+  "assist.mirrorFix.needModel": {
+    en: "Configure an AI model in Settings before diagnosing the translated PDF.",
+    zh: "请先在设置中配置可用的大模型提供商，再诊断译文 PDF。",
+  },
+  "assist.mirrorFix.needSourceSide": {
+    en: "Switch back to editing the original language before repairing the translated PDF so the original stays untouched.",
+    zh: "请先切回原文编辑侧，再运行译文 PDF 诊断修复，以确保原文不受影响。",
   },
   "assist.line": { en: "Line {n}", zh: "第 {n} 行" },
   "assist.atLine": { en: "line {n}: ", zh: "第 {n} 行 " },
@@ -712,6 +785,11 @@ export const messages = {
   "pdf.texExported": { en: "Saved {path}.", zh: "已导出 {path}。" },
   "pdf.copyLog": { en: "Copy log", zh: "复制日志" },
   "pdf.logCopied": { en: "Copied", zh: "已复制" },
+  "pdf.diagnoseMirror": { en: "Diagnose & fix translation", zh: "诊断并修复译文" },
+  "pdf.diagnoseMirrorTitle": {
+    en: "Analyze why the translated PDF failed and repair only the translation (source stays untouched)",
+    zh: "自动分析译文 PDF 报错原因并仅修复译文（绝不改动原文）",
+  },
   "pdf.fold": { en: "Fold", zh: "收起" },
   "keys.export": { en: "Export to file…", zh: "导出到文件…" },
   "squeeze.start": { en: "Squeeze in", zh: "挤一挤" },

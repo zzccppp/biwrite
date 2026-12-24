@@ -40,9 +40,14 @@ const ENVS = new Map([
   ["multline*", "gather*"],
   ["alignat", "alignat*"],
   ["alignat*", "alignat*"],
+  ["cases", "cases"],
+  ["dcases", "dcases"],
+  ["rcases", "rcases"],
+  ["aligned", "aligned"],
+  ["gathered", "gathered"],
 ]);
 /** Environments KaTeX lacks, rendered from their body. */
-const BODY_ENVS = new Set(["displaymath", "math", "eqnarray", "eqnarray*"]);
+const BODY_ENVS = new Set(["displaymath", "math", "eqnarray", "eqnarray*", "dmath", "dmath*"]);
 
 /** Macros KaTeX lacks that papers commonly use inside math. */
 const BASE_MACROS: Macros = { "\\ensuremath": "#1", "\\xspace": "" };
@@ -392,6 +397,48 @@ function renderMath(part: MathPart, macros: Macros): string {
   cache.set(key, html);
   if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
   return html;
+}
+
+/** Strip non-prose LaTeX wrapper groups/macros around a skipped math block
+ * (e.g. `{\smalleq\begin{equation}...\end{equation}}%`) so KaTeX renders the
+ * equation cleanly without stray macro names above it. */
+export function unwrapMathBlock(source: string): string {
+  const s = source.trim();
+  const match =
+    /^(?:[\s{]|\\(?:begingroup|setlength(?:\s*\{[^{}]*\}){2}|addtolength(?:\s*\{[^{}]*\}){2}|[a-zA-Z@]+\*?(?:\s*\[[^\]]*\])*))*(?=\\begin\{|\\\[|\$\$)/.exec(
+      s,
+    );
+  if (!match || match[0].length === 0) return s;
+  const prefix = match[0];
+  let openBraces = 0;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] === "\\") i++;
+    else if (prefix[i] === "{") openBraces++;
+    else if (prefix[i] === "}") openBraces = Math.max(0, openBraces - 1);
+  }
+  let openGroups = (prefix.match(/\\begingroup(?![a-zA-Z@])/g) ?? []).length;
+  let inner = s.slice(prefix.length);
+  // Strip trailing comments, whitespace, and at most as many `}` / `\endgroup`
+  // as the wrapper prefix opened so `\end{equation}` keeps its closing brace.
+  while (true) {
+    const trimmed = inner.replace(/(?:[ \t]*%[^\n]*|\s)+$/, "");
+    if (trimmed !== inner) {
+      inner = trimmed;
+      continue;
+    }
+    if (openBraces > 0 && inner.endsWith("}")) {
+      inner = inner.slice(0, -1);
+      openBraces--;
+      continue;
+    }
+    if (openGroups > 0 && /\\endgroup$/.test(inner)) {
+      inner = inner.slice(0, -"\\endgroup".length);
+      openGroups--;
+      continue;
+    }
+    break;
+  }
+  return inner.trim() || s;
 }
 
 /**

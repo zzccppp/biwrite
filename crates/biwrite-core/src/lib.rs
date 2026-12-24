@@ -20,6 +20,7 @@ pub mod document;
 pub mod glossary;
 pub mod hash;
 pub mod lang;
+pub mod mirror_repair;
 pub mod mode;
 pub mod pair;
 pub mod protect;

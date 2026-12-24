@@ -39,10 +39,11 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Largest PDF sent to the viewer.
 const MAX_PDF_BYTES: u64 = 200 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Lang {
     En,
+    #[default]
     Zh,
 }
 
@@ -718,6 +719,37 @@ fn copies_dir(lang: Lang) -> &'static str {
     }
 }
 
+/// Mirror-only compatibility preamble lines stored for the project rooted at
+/// `root` (injected ONLY in translated PDF builds and translated `.tex`
+/// exports; never written to source files).
+pub(crate) fn mirror_preamble_of(state: &Document, root: &Path) -> String {
+    let key = canonical(root).display().to_string();
+    state
+        .settings()
+        .mirror_preamble
+        .get(&key)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Persist (or clear when empty) the mirror-only compatibility preamble lines
+/// for the project rooted at `root`.
+pub(crate) fn set_mirror_preamble(
+    state: &Document,
+    root: &Path,
+    preamble: &str,
+) -> CommandResult<()> {
+    let key = canonical(root).display().to_string();
+    let trimmed = preamble.trim();
+    let mut s = state.settings();
+    if trimmed.is_empty() {
+        s.mirror_preamble.remove(&key);
+    } else {
+        s.mirror_preamble.insert(key, trimmed.to_owned());
+    }
+    settings::save(&state.paths.settings, &s).map_err(CommandError::Settings)
+}
+
 /// A copy of the open document holding `text` in `folder` of the project,
 /// and of its root pointed at the copy when the document is a part, so TeX
 /// builds `text` with the project's other files while the document's file
@@ -729,7 +761,7 @@ fn stage(
     p: &Project,
     folder: &str,
     text: &str,
-    prepare: fn(&str) -> String,
+    prepare: impl Fn(&str) -> String,
     redirects: &[(String, String)],
 ) -> CommandResult<Option<(PathBuf, PathBuf)>> {
     let doc_rel = relative(&p.path, &p.dir)
@@ -1007,10 +1039,13 @@ pub async fn latex_compile(
                 mirror.text
             };
             // Chinese needs font support; an English mirror keeps the
-            // Chinese file's preamble, which has it.
-            let prepare: fn(&str) -> String = match lang {
-                Lang::Zh => latex::with_chinese,
-                Lang::En => str::to_owned,
+            // Chinese file's preamble, which has it. Any mirror-only
+            // compatibility preamble patch for this project is injected here
+            // without ever modifying the source files.
+            let compat = mirror_preamble_of(&state, &p.root);
+            let prepare = |src: &str| match lang {
+                Lang::Zh => latex::with_chinese_compat(src, &compat).0,
+                Lang::En => latex::with_compat_preamble(src, &compat).0,
             };
             // The project's other parts in this language too, where they
             // have it.
@@ -1044,6 +1079,13 @@ pub async fn latex_compile(
                     lines: part_lines(&p.root_text, m),
                 });
             }
+            // Keep SyncTeX lines aligned with what TeX actually compiled when
+            // mirror-only preamble lines were injected into the root.
+            let compiled = if doc_is_root && !compat.trim().is_empty() {
+                prepare(&other)
+            } else {
+                other.clone()
+            };
             let staged = stage(
                 &state,
                 translated.as_ref().unwrap_or(&p),
@@ -1075,7 +1117,7 @@ pub async fn latex_compile(
                 },
                 copy,
                 Basis {
-                    compiled: other,
+                    compiled,
                     editor: text,
                     same_language,
                     mode: Mode::Latex,
@@ -1238,10 +1280,19 @@ pub(crate) async fn check_build_with(
     let doc_rel = relative(&p.path, &p.dir)
         .ok_or_else(|| fail("The document is outside its project folder."))?;
     let root_rel = relative(&p.root, &p.dir).unwrap_or_default();
-    let prepare: fn(&str) -> String = if !own && lang == Lang::Zh {
-        latex::with_chinese
+    let compat = if !own {
+        mirror_preamble_of(state, &p.root)
     } else {
-        str::to_owned
+        String::new()
+    };
+    let prepare = |src: &str| {
+        if !own && lang == Lang::Zh {
+            latex::with_chinese_compat(src, &compat).0
+        } else if !own {
+            latex::with_compat_preamble(src, &compat).0
+        } else {
+            src.to_owned()
+        }
     };
     let (root, _) = stage(state, &p, folder, text, prepare, &[])?.ok_or_else(|| {
         fail(format!(
@@ -1313,6 +1364,205 @@ pub(crate) async fn check_build_with(
         errors,
         doc: doc_rel,
     })
+}
+
+/// Outcome of an isolated sandbox mirror build used during translated-PDF
+/// diagnosis and repair.
+pub(crate) struct MirrorBuildResult {
+    pub(crate) errors: Vec<TexError>,
+    pub(crate) engine: Engine,
+    pub(crate) cjk_injected: bool,
+    pub(crate) has_pdf: bool,
+    pub(crate) outcome: Outcome,
+}
+
+/// Stage and compile a translated mirror snapshot (`files`: project-relative
+/// `.tex` path → composed mirror text) with `compat_preamble` inside
+/// `.biwrite/check-mirror`, never touching project files or the user's live
+/// `.biwrite/zh` PDF. Error line numbers in the root file are shifted back by
+/// any lines inserted by `compat_preamble` so they align with `files[root_rel]`.
+pub(crate) async fn check_mirror_files(
+    state: &Document,
+    p: &Project,
+    lang: Lang,
+    files: &HashMap<String, String>,
+    compat_preamble: &str,
+) -> CommandResult<MirrorBuildResult> {
+    let tc = require_toolchain(state).await?;
+    let doc_rel = relative(&p.path, &p.dir)
+        .ok_or_else(|| fail("The document is outside its project folder."))?;
+    let root_rel = relative(&p.root, &p.dir).unwrap_or_default();
+    let folder = state.latex.folder(latex::CHECK_MIRROR_DIR);
+    let folder = folder.as_str();
+    let _alone = state.latex.build_alone(&p.dir, Path::new(folder)).await;
+    let out = p.dir.join(folder);
+
+    // Every non-root staged file is redirected into `folder`.
+    let redirects: Vec<(String, String)> = files
+        .keys()
+        .filter(|rel| *rel != &root_rel)
+        .map(|rel| {
+            let from = rel.trim_end_matches(".tex").to_owned();
+            let to = format!("{folder}/{from}");
+            (from, to)
+        })
+        .collect();
+
+    let mut bib_texts: Vec<String> = Vec::new();
+    for (rel, content) in files {
+        if *rel == root_rel {
+            continue;
+        }
+        let body = state.figures.staged(&p.dir, &redirect_all(content, &redirects));
+        write_file(&out.join(rel), &body)?;
+        bib_texts.push(body);
+    }
+
+    let root_source = files
+        .get(&root_rel)
+        .map(String::as_str)
+        .unwrap_or(p.root_text.as_str());
+    let root_redirected = state
+        .figures
+        .staged(&p.dir, &redirect_all(root_source, &redirects));
+    if p.path != p.root && root_redirected == state.figures.staged(&p.dir, root_source) {
+        // The root didn't directly include `doc_rel` if `doc_rel` was in `redirects`
+        // and no redirect applied; verify at least `doc_rel` is included.
+        let doc_from = doc_rel.trim_end_matches(".tex");
+        let doc_to = format!("{folder}/{doc_from}");
+        if files.contains_key(&doc_rel)
+            && latex::redirect_include(root_source, doc_from, &doc_to).is_none()
+        {
+            return Err(fail(format!(
+                "The translated PDF needs {root_rel} to \\input or \\include {doc_rel} directly."
+            )));
+        }
+    }
+    let cjk_injected = lang == Lang::Zh && !latex::cjk::supported(&root_redirected);
+    let (prepared_root, added_lines, begin_doc_line) = match lang {
+        Lang::Zh => latex::with_chinese_compat(&root_redirected, compat_preamble),
+        Lang::En => latex::with_compat_preamble(&root_redirected, compat_preamble),
+    };
+    write_file(&out.join(&root_rel), &prepared_root)?;
+    bib_texts.push(root_redirected);
+    let bib_refs: Vec<&str> = bib_texts.iter().map(String::as_str).collect();
+    stage_bibliographies(p, folder, &bib_refs);
+
+    let root = Path::new(folder).join(&root_rel);
+    let stem = root
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(out.join(format!("{stem}.aux")));
+
+    let engine = match (lang, latex::engine_for(&p.root_text)) {
+        (Lang::Zh, Engine::Lualatex) => Engine::Lualatex,
+        (Lang::Zh, _) => Engine::Xelatex,
+        (Lang::En, _) => latex::project_engine(&p.root, &p.root_text),
+    };
+    let job = Job {
+        dir: p.dir.clone(),
+        root,
+        engine,
+        out_dir: Some(PathBuf::from(folder)),
+        timeout: CHECK_TIMEOUT,
+    };
+    let built = latex::compile(&tc, &job)
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let log = std::fs::read(out.join(format!("{stem}.log")))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+
+    let named = |file: &str| {
+        let file = file.trim_start_matches("./");
+        file.strip_prefix(folder)
+            .map(|rest| rest.trim_start_matches(['/', '\\']))
+            .unwrap_or(file)
+            .to_owned()
+    };
+    // Keep line numbers populated for every project file (open doc, root, and parts).
+    let mut errors = tex_errors(&built, &log, named, |_| true);
+    if added_lines > 0
+        && let Some(begin_line) = begin_doc_line
+    {
+        for e in &mut errors {
+            let in_root = e.file.as_deref().is_none_or(|f| f == root_rel);
+            if in_root
+                && let Some(l) = e.line
+            {
+                if l > begin_line + added_lines {
+                    e.line = Some(l - added_lines);
+                } else if l >= begin_line {
+                    // Error originated inside the injected compatibility lines.
+                    e.line = Some(begin_line);
+                }
+            }
+        }
+    }
+    log::info!(
+        "checked mirror {root_rel} ({lang:?}): {:?}, {} errors in {} ms",
+        built.outcome,
+        errors.len(),
+        built.duration_ms
+    );
+    Ok(MirrorBuildResult {
+        errors,
+        engine,
+        cjk_injected,
+        has_pdf: built.pdf.is_some(),
+        outcome: built.outcome,
+    })
+}
+
+/// Build the source-language project in `.biwrite/check-baseline` to identify
+/// pre-existing errors in the source document (which mirror repair must never
+/// touch).
+pub(crate) async fn check_baseline_source(
+    state: &Document,
+    p: &Project,
+    open_source_text: &str,
+) -> CommandResult<Vec<TexError>> {
+    let tc = require_toolchain(state).await?;
+    let folder = state.latex.folder(latex::CHECK_BASELINE_DIR);
+    let folder = folder.as_str();
+    let _alone = state.latex.build_alone(&p.dir, Path::new(folder)).await;
+    let Some((root, _)) = stage(state, p, folder, open_source_text, str::to_owned, &[])? else {
+        return Ok(Vec::new());
+    };
+    let out = p.dir.join(folder);
+    let stem = root
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(out.join(format!("{stem}.aux")));
+    let root_text = if p.path == p.root {
+        open_source_text
+    } else {
+        &p.root_text
+    };
+    let engine = latex::project_engine(&p.root, root_text);
+    let job = Job {
+        dir: p.dir.clone(),
+        root,
+        engine,
+        out_dir: Some(PathBuf::from(folder)),
+        timeout: CHECK_TIMEOUT,
+    };
+    let built = latex::compile(&tc, &job)
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let log = std::fs::read(out.join(format!("{stem}.log")))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let named = |file: &str| {
+        let file = file.trim_start_matches("./");
+        file.strip_prefix(folder)
+            .map(|rest| rest.trim_start_matches(['/', '\\']))
+            .unwrap_or(file)
+            .to_owned()
+    };
+    Ok(tex_errors(&built, &log, named, |_| true))
 }
 
 /// The errors of a build to repair, from its log: each with what TeX
@@ -2079,8 +2329,14 @@ pub(crate) fn translation_tex(
             None,
         ),
     };
+    let compat = project(state)
+        .ok()
+        .map(|p| mirror_preamble_of(state, &p.root))
+        .unwrap_or_default();
     let body = if target == Lang::Zh && latex::is_main(&translated) {
-        latex::with_chinese(&translated)
+        latex::with_chinese_compat(&translated, &compat).0
+    } else if !compat.trim().is_empty() && latex::is_main(&translated) {
+        latex::with_compat_preamble(&translated, &compat).0
     } else {
         translated
     };

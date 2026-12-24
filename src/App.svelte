@@ -1891,7 +1891,7 @@
       figure: isLatex ? assist.figureFormat : "latex",
     };
     try {
-      await assist.start(request, o.reapplies ?? null);
+      await assist.start(request, o.reapplies ?? null, session.document);
       // Via translation keeps the edited translation, to change and run again.
       if (o.instruction === undefined && request.action !== "mirror") assist.instruction = "";
       if (!showAssist) setAssistOpen(true);
@@ -1899,6 +1899,42 @@
     } catch (err) {
       fail(err);
       return false;
+    }
+  }
+
+  /** Trigger translated-PDF diagnosis & safe translation-only repair from the PDF pane. */
+  async function diagnoseMirrorPdf(): Promise<void> {
+    if (!editor || !isLatex || !compilable) return;
+    if (!settings?.assistantReady) {
+      session.flash(t("assist.mirrorFix.needModel"));
+      openSettings("providers");
+      return;
+    }
+    if (session.direction !== session.home) {
+      session.flash(t("assist.mirrorFix.needSourceSide"));
+      return;
+    }
+    assist.setAction("fix_mirror");
+    if (!showAssist) setAssistOpen(true);
+    await runAssist({ action: "fix_mirror", instruction: "" });
+  }
+
+  /** Jump to a segment patch's source paragraph in the open editor, or open
+   * its project file at that line. */
+  function focusSegmentPatch(file: string, line: number, segmentId?: number): void {
+    if (!editor) return;
+    if (segmentId !== undefined) {
+      const range = session.index.range(segmentId);
+      if (range) {
+        editor.select(range.from, range.to);
+        return;
+      }
+    }
+    if (latex.project && file === latex.project.current) {
+      const r = lineRange(line);
+      editor.select(r.from, r.to);
+    } else if (file) {
+      void openProjectFile(file, line);
     }
   }
 
@@ -1971,6 +2007,10 @@
   async function acceptJob(job: AssistJob, checked: CheckResult | null = null): Promise<void> {
     if (job.action === "fix") {
       applyFix(job);
+      return;
+    }
+    if (job.action === "fix_mirror") {
+      await applyMirrorFix(job);
       return;
     }
     const r = job.result;
@@ -2058,8 +2098,11 @@
     // One at a time (the buttons wait too).
     if (assist.adopting) return;
     const assisted = settings?.assistedApply !== false;
-    if (assisted && job.action !== "fix" && job.action !== "ask" && isLatex && compilable) void smartApplyJob(job);
-    else void acceptJob(job);
+    if (assisted && job.action !== "fix" && job.action !== "fix_mirror" && job.action !== "ask" && isLatex && compilable) {
+      void smartApplyJob(job);
+    } else {
+      void acceptJob(job);
+    }
   }
 
   /** Accept with the model's help: the model fits the answer to the
@@ -2175,11 +2218,99 @@
     void flush();
   }
 
+  /** Apply user-selected translated-PDF fixes to engine/cache (never touches
+   * the editor or source files), then automatically rebuild the translated PDF. */
+  async function applyMirrorFix(job: AssistJob): Promise<void> {
+    const mf = job.result?.mirrorFix;
+    if (!mf || job.state !== "done" || job.applying) return;
+    if (job.epoch !== assist.epoch) return;
+    if (swapping) {
+      session.flash(t("doc.busySwapping"));
+      return;
+    }
+    const selectedPatches = mf.segmentPatches
+      .filter((p) => job.mirrorSelected[p.slotId])
+      .map((p) => ({
+        slotId: p.slotId,
+        segmentId: p.segmentId,
+        sourceHash: p.sourceHash,
+        original: p.original,
+        newTranslation: p.newTranslation,
+      }));
+    const preamble = mf.preamblePatch && job.mirrorPreambleSelected ? mf.preamblePatch.newPreamble : null;
+    if (selectedPatches.length === 0 && preamble === null) return;
+    job.applying = true;
+    try {
+      const applied = await assistIpc.applyMirrorFix({
+        direction: mf.direction,
+        patches: selectedPatches,
+        preamble,
+      });
+      job.mirrorApplied = applied;
+      job.state = "applied";
+      if (applied.appliedSegments > 0) {
+        session.flash(t("assist.mirrorFix.appliedNote", { n: applied.appliedSegments }));
+      } else if (applied.previousPreamble !== undefined && applied.previousPreamble !== null) {
+        session.flash(t("assist.mirrorFix.appliedPreamble"));
+      }
+      if (applied.skippedStale.length > 0) {
+        session.error = t("assist.mirrorFix.skippedStale", {
+          n: applied.skippedStale.length,
+          slots: applied.skippedStale.join(", "),
+        });
+      }
+      latex.markStale(mf.lang);
+      if (isLatex && compilable && latex.ready) {
+        latex.setLang(mf.lang);
+        void compile(mf.lang);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      job.applying = false;
+    }
+  }
+
+  /** Revert previously applied translated-PDF fixes back to their prior
+   * translations/preamble and rebuild the translated PDF. */
+  async function revertMirrorFix(job: AssistJob): Promise<void> {
+    const mf = job.result?.mirrorFix;
+    const applied = job.mirrorApplied;
+    if (!mf || !applied || job.state !== "applied" || job.applying) return;
+    if (swapping) {
+      session.flash(t("doc.busySwapping"));
+      return;
+    }
+    job.applying = true;
+    try {
+      await assistIpc.revertMirrorFix({
+        direction: mf.direction,
+        records: applied.revertRecords,
+        restorePreamble: applied.previousPreamble ?? null,
+      });
+      job.mirrorApplied = null;
+      job.state = "done";
+      session.flash(t("assist.mirrorFix.reverted"));
+      latex.markStale(mf.lang);
+      if (isLatex && compilable && latex.ready) {
+        void compile(mf.lang);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      job.applying = false;
+    }
+  }
+
   /** Put back the text an applied job replaced (or take out what it
    * inserted; for a fix, the lines it changed), when what it put in is
    * still as it was. The package lines it added stay: other text may have
    * come to need them. The card can then be accepted again. */
   function revertJob(job: AssistJob): void {
+    if (job.action === "fix_mirror") {
+      void revertMirrorFix(job);
+      return;
+    }
     const applied = job.applied;
     if (!editor || job.state !== "applied" || !applied || assist.adopting) return;
     if (job.epoch !== assist.epoch) {
@@ -2327,7 +2458,7 @@
       scope: job.scope,
       // A fix is about the whole document, not a place in it.
       at: () =>
-        job.action === "fix"
+        job.action === "fix" || job.action === "fix_mirror"
           ? { from: job.from, to: job.to }
           : job.target.insert
             ? { from: job.from, to: job.from }
@@ -2383,7 +2514,7 @@
   function focusJob(job: AssistJob): void {
     if (!editor || job.epoch !== assist.epoch) return;
     // A fix stands for the whole document until its changes are made.
-    if (job.action === "fix" && job.state !== "applied") return;
+    if ((job.action === "fix" && job.state !== "applied") || job.action === "fix_mirror") return;
     const doc = editor.doc;
     const from = Math.min(job.from, doc.length);
     const to = Math.min(job.to, doc.length);
@@ -2606,6 +2737,7 @@
             fileLang={session.home === "zh-en" ? "zh" : "en"}
             onexporttex={() => exportTranslatedTex(false)}
             onexportproject={() => exportTranslatedTex(true)}
+            ondiagnosemirror={() => void diagnoseMirrorPdf()}
             onclosemenu={() => (pdfMenu = null)}
           />
         </div>
@@ -2630,6 +2762,7 @@
         onreapply={reapplyJob}
         onswitch={(j) => void switchToJob(j)}
         onopenfile={(file, line) => void openProjectFile(file, line)}
+        onfocussegment={focusSegmentPatch}
         onfollowup={followUp}
         onfocus={focusJob}
         onclose={() => setAssistOpen(false)}
