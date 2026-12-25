@@ -18,7 +18,25 @@ use std::fmt;
 
 pub use scan::{Span, SpanKind, spans};
 
+use crate::latex_cst::{LatexEngine, PreambleIndex, spans_latex_cst};
 use crate::mode::Mode;
+
+/// Protected spans of `text`, ordered and disjoint, selecting the LaTeX engine
+/// and optional [`PreambleIndex`].
+pub fn spans_with(
+    text: &str,
+    mode: Mode,
+    engine: LatexEngine,
+    preamble: Option<&PreambleIndex>,
+) -> Vec<Span> {
+    match mode {
+        Mode::Latex => match engine {
+            LatexEngine::Legacy => spans(text, Mode::Latex),
+            LatexEngine::Cst => spans_latex_cst(text, preamble),
+        },
+        other => spans(text, other),
+    }
+}
 
 pub const OPEN: char = '⟦';
 pub const CLOSE: char = '⟧';
@@ -52,6 +70,8 @@ struct Protected {
 #[derive(Clone, Debug)]
 pub struct Protector {
     mode: Mode,
+    engine: LatexEngine,
+    preamble: Option<PreambleIndex>,
     /// Number of the first placeholder.
     first: usize,
     spans: Vec<Protected>,
@@ -63,12 +83,33 @@ impl Protector {
         Self::numbered_from(mode, 0)
     }
 
+    /// Create a protector with an explicit LaTeX engine.
+    pub fn with_engine(mode: Mode, engine: LatexEngine) -> Self {
+        Self {
+            mode,
+            engine,
+            preamble: None,
+            first: 0,
+            spans: Vec::new(),
+            by_text: HashMap::new(),
+        }
+    }
+
+    /// Attach a [`PreambleIndex`] (for custom math environments / macros under
+    /// [`LatexEngine::Cst`]).
+    pub fn with_preamble(mut self, preamble: PreambleIndex) -> Self {
+        self.preamble = Some(preamble);
+        self
+    }
+
     /// A protector whose placeholders start at `⟦first⟧`. Paragraphs sent in
     /// one request get numbers of their own, so a translation that carries
     /// another paragraph's placeholders fails to restore.
     pub fn numbered_from(mode: Mode, first: usize) -> Self {
         Self {
             mode,
+            engine: LatexEngine::default(),
+            preamble: None,
             first,
             spans: Vec::new(),
             by_text: HashMap::new(),
@@ -104,7 +145,7 @@ impl Protector {
     fn mask_with(&mut self, text: &str, expect: bool) -> String {
         let mut out = String::with_capacity(text.len());
         let mut pos = 0;
-        for span in spans(text, self.mode) {
+        for span in spans_with(text, self.mode, self.engine, self.preamble.as_ref()) {
             let body = &text[span.range.clone()];
             let n = match self.by_text.get(body) {
                 Some(&n) => n,
@@ -137,7 +178,7 @@ impl Protector {
     pub fn mask_known(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut pos = 0;
-        for span in spans(text, self.mode) {
+        for span in spans_with(text, self.mode, self.engine, self.preamble.as_ref()) {
             if let Some(&n) = self.by_text.get(&text[span.range.clone()]) {
                 out.push_str(&text[pos..span.range.start]);
                 out.push_str(&placeholder(self.first + n));

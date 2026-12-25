@@ -9,9 +9,11 @@
 use std::collections::HashMap;
 
 use crate::document::{DocSegment, DocumentModel};
+use crate::lang::is_cjk;
+use crate::latex_cst::{LatexEngine, PreambleIndex};
 use crate::mode::Mode;
-use crate::protect::{SpanKind, spans};
-use crate::segment::{SegmentKind, segment};
+use crate::protect::{SpanKind, spans_with};
+use crate::segment::{SegmentKind, segment_with};
 
 /// A translation to splice into a segment's content slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +82,14 @@ where
                 if ins.exact {
                     ins.text
                 } else {
-                    fit(&ins.text, s.kind, doc.mode(), content)
+                    fit_with(
+                        &ins.text,
+                        s.kind,
+                        doc.mode(),
+                        content,
+                        doc.latex_engine(),
+                        doc.preamble(),
+                    )
                 }
             })
             .filter(|t| !t.trim().is_empty());
@@ -107,6 +116,17 @@ where
 /// `\%` (it would comment out the rest of the line) unless it starts one of
 /// the source's own comments, which placeholder protection carried over.
 pub fn fit(t: &str, kind: SegmentKind, mode: Mode, source: &str) -> String {
+    fit_with(t, kind, mode, source, LatexEngine::default(), None)
+}
+
+fn fit_with(
+    t: &str,
+    kind: SegmentKind,
+    mode: Mode,
+    source: &str,
+    engine: LatexEngine,
+    preamble: Option<&PreambleIndex>,
+) -> String {
     // Documents hold `\n` only (`TextFile` normalizes on reading); a model's
     // `\r` would make a written file read back different from what was kept.
     let t = &t.replace("\r\n", "\n").replace('\r', "\n");
@@ -118,30 +138,109 @@ pub fn fit(t: &str, kind: SegmentKind, mode: Mode, source: &str) -> String {
     } else {
         t.to_owned()
     };
-    if matches!(kind, SegmentKind::Heading { .. }) && out.contains('\n') {
-        out = out.lines().map(str::trim).collect::<Vec<_>>().join(" ");
-    }
     if mode == Mode::Latex {
-        let comments: Vec<&str> = spans(source, Mode::Latex)
+        let comments: Vec<&str> = spans_with(source, Mode::Latex, engine, preamble)
             .into_iter()
             .filter(|s| s.kind == SpanKind::Comment)
             .map(|s| &source[s.range])
             .collect();
-        out = escape_percent(&out, &comments);
+        out = escape_percent(&out, &comments, engine, preamble);
+        out = guard_cjk_after_macro(&out, engine, preamble);
+    }
+    if matches!(kind, SegmentKind::Heading { .. }) && out.contains('\n') {
+        // In LaTeX, never collapse a multi-line heading that contains `%`
+        // comments onto one line, or the first `%` would comment out the rest
+        // of the heading (including its closing braces).
+        let has_latex_comment = mode == Mode::Latex
+            && spans_with(&out, Mode::Latex, engine, preamble)
+                .iter()
+                .any(|sp| sp.kind == SpanKind::Comment);
+        if !has_latex_comment {
+            out = out.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        }
     }
     out
+}
+
+/// Insert `{}` between a bare LaTeX control word (`\foo`) and an immediately
+/// following CJK character (`\ob中` → `\ob{}中`, `\ours的` → `\ours{}的`).
+///
+/// In XeTeX/LuaTeX, CJK characters have catcode 11 (letter), so `\ob中` would
+/// otherwise be lexed as a single undefined control sequence `\ob中`. Protected
+/// spans (math, `\verb`, `\cite`/`\url`/`\ref`, comments) are left untouched.
+fn guard_cjk_after_macro(
+    s: &str,
+    engine: LatexEngine,
+    preamble: Option<&PreambleIndex>,
+) -> String {
+    if !s.contains('\\') {
+        return s.to_owned();
+    }
+    let protected = spans_with(s, Mode::Latex, engine, preamble);
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut pos = 0usize;
+    for span in protected {
+        guard_cjk_segment(&s[pos..span.range.start], &mut out);
+        out.push_str(&s[span.range.clone()]);
+        pos = span.range.end;
+    }
+    guard_cjk_segment(&s[pos..], &mut out);
+    out
+}
+
+fn guard_cjk_segment(chunk: &str, out: &mut String) {
+    let bytes = chunk.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut copied = 0usize;
+
+    while i < len {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        match bytes.get(i + 1) {
+            Some(&c) if c.is_ascii_alphabetic() || c == b'@' => {
+                let mut end = i + 2;
+                while end < len && (bytes[end].is_ascii_alphabetic() || bytes[end] == b'@') {
+                    end += 1;
+                }
+                if let Some(next_ch) = chunk[end..].chars().next()
+                    && is_cjk(next_ch)
+                {
+                    out.push_str(&chunk[copied..end]);
+                    out.push_str("{}");
+                    copied = end;
+                }
+                i = end;
+            }
+            Some(_) => {
+                // Control symbol (`\\`, `\%`, `\$`, `\{`, `\中`, ...): skip past it
+                // so `\\ob中` never treats the second `\` as starting `\ob`.
+                let step = chunk[i + 1..].chars().next().map_or(0, char::len_utf8);
+                i += 1 + step;
+            }
+            None => i += 1,
+        }
+    }
+    out.push_str(&chunk[copied..]);
 }
 
 /// Escape each `%` that would start a comment the source doesn't have.
 /// Escaped `\%` and `%` inside protected spans (`\url{…%20…}`, `\verb|…|`,
 /// math) are left alone, and so are the source's own comments (each as
 /// often as the source has it).
-fn escape_percent(s: &str, comments: &[&str]) -> String {
+fn escape_percent(
+    s: &str,
+    comments: &[&str],
+    engine: LatexEngine,
+    preamble: Option<&PreambleIndex>,
+) -> String {
     let mut allowed: Vec<&str> = comments.to_vec();
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     'scan: loop {
-        for span in spans(rest, Mode::Latex) {
+        for span in spans_with(rest, Mode::Latex, engine, preamble) {
             if span.kind != SpanKind::Comment {
                 continue;
             }
@@ -164,7 +263,7 @@ fn escape_percent(s: &str, comments: &[&str]) -> String {
 /// The composed text must segment into the same kinds, with each translated
 /// segment's content equal to what was inserted.
 fn verify(doc: &DocumentModel, text: &str, pairs: &[(String, String)]) -> Result<(), ComposeError> {
-    let new = segment(text, doc.mode());
+    let new = segment_with(text, doc.mode(), doc.latex_engine(), doc.preamble());
     let old = doc.segments();
     let mut inserted = pairs.iter().map(|(t, _)| t.as_str());
     for (index, old_seg) in old.iter().enumerate() {
@@ -364,5 +463,36 @@ line 5%. % not mine",
         })
         .unwrap();
         assert_eq!(out.text, "One % keep me\nline 5\\%. \\% not mine");
+    }
+
+    #[test]
+    fn cjk_after_bare_macro_is_guarded_in_latex() {
+        for engine in [LatexEngine::Legacy, LatexEngine::Cst] {
+            let g = |s: &str| guard_cjk_after_macro(s, engine, None);
+
+            // Bare macro immediately followed by CJK gets `{}`.
+            assert_eq!(g(r"在\ob中评估"), r"在\ob{}中评估");
+            assert_eq!(g(r"\ours的方法在\methodname上更好。"), r"\ours{}的方法在\methodname{}上更好。");
+            // Idempotent.
+            assert_eq!(g(&g(r"在\ob中评估")), r"在\ob{}中评估");
+
+            // Already braced, spaced, or escaped control symbols are untouched.
+            assert_eq!(g(r"\textbf{中文}与\emph{测试}"), r"\textbf{中文}与\emph{测试}");
+            assert_eq!(g(r"第一行\\中文和5\%中文与\\ob中"), r"第一行\\中文和5\%中文与\\ob中");
+            assert_eq!(g(r"在 \ob 中评估"), r"在 \ob 中评估");
+
+            // Protected spans (math, url, verb, comment) are untouched.
+            assert_eq!(g(r"公式$\alpha$中与\url{https://x.org/\ob中}和\verb|\ob中|"),
+                r"公式$\alpha$中与\url{https://x.org/\ob中}和\verb|\ob中|");
+            assert_eq!(g("前文 % \\ob中\n后文\\ob中"), "前文 % \\ob中\n后文\\ob{}中");
+        }
+
+        // End-to-end through `compose` with `Insert::machine` on both engines.
+        for engine in [LatexEngine::Legacy, LatexEngine::Cst] {
+            let mut d = DocumentModel::with_engine(1, engine);
+            d.apply(r"Evaluated in \ob.".to_owned(), Mode::Latex);
+            let out = compose(&d, |_| Some(Insert::machine(r"在\ob中评估。"))).unwrap();
+            assert_eq!(out.text, r"在\ob{}中评估。");
+        }
     }
 }

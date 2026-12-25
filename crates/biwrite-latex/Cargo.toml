@@ -15,7 +15,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [dev-dependencies]
 biwrite-core.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time"] }
+biwrite-engine.workspace = true
+biwrite-providers.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time", "sync"] }
 
 [lints]
 workspace = true

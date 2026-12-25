@@ -143,9 +143,12 @@ where
         }
     }
 
-    // Splice once while recording exact byte -> line ranges for every slot.
+    // Splice once in O(N), tracking 1-based line numbers incrementally for both
+    // the composed mirror and the source text.
     let mut out = String::with_capacity(source_text.len() * 2);
     let mut pos = 0usize;
+    let mut source_line = 1usize;
+    let mut mirror_line = 1usize;
     let mut ordinal = 0usize;
     let mut slots = Vec::new();
     let mut untranslated = 0usize;
@@ -183,14 +186,26 @@ where
                 (original.to_owned(), true)
             }
         };
-        out.push_str(&source_text[pos..s.content.start]);
-        let mirror_start = out.len();
+        let gap = &source_text[pos..s.content.start];
+        let gap_newlines = count_newlines(gap);
+        source_line += gap_newlines;
+        mirror_line += gap_newlines;
+        out.push_str(gap);
+
+        let mirror_start_line = mirror_line;
+        let placed_newlines = count_newlines(&placed);
+        let mirror_end_line = inclusive_end_line(mirror_start_line, &placed, placed_newlines);
+        mirror_line += placed_newlines;
         out.push_str(&placed);
-        let mirror_end = out.len();
+
+        let source_start_line = source_line;
+        let orig_newlines = count_newlines(original);
+        let source_end_line = inclusive_end_line(source_start_line, original, orig_newlines);
+        source_line += orig_newlines;
         pos = s.content.end;
 
-        let mirror_lines = inclusive_lines(&out, mirror_start..mirror_end);
-        let source_lines = inclusive_lines(source_text, s.content.clone());
+        let mirror_lines = mirror_start_line..=mirror_end_line;
+        let source_lines = source_start_line..=source_end_line;
         slots.push(MirrorSlot {
             slot_id: format!("{file}#{ordinal}"),
             file: file.to_owned(),
@@ -217,9 +232,19 @@ where
     }
 }
 
-fn inclusive_lines(text: &str, range: std::ops::Range<usize>) -> RangeInclusive<usize> {
-    let r = repair::lines_of(text, &range);
-    r.start..=r.end.saturating_sub(1).max(r.start)
+fn count_newlines(text: &str) -> usize {
+    text.as_bytes().iter().filter(|&&b| b == b'\n').count()
+}
+
+/// 1-based inclusive end line of `slice` starting at `start_line` with
+/// `newlines` line breaks, matching [`repair::lines_of`] (a slice ending with
+/// `\n` ends on the line before that trailing line break).
+fn inclusive_end_line(start_line: usize, slice: &str, newlines: usize) -> usize {
+    if slice.ends_with('\n') {
+        start_line + newlines.saturating_sub(1)
+    } else {
+        start_line + newlines
+    }
 }
 
 /// Classification of where a TeX compilation error originates.
@@ -309,17 +334,17 @@ pub fn classify_errors(
             let is_preamble = file == root_file
                 && preamble_end_line.is_some_and(|end| line.is_some_and(|l| l <= end));
 
-            if let Some(slot) = direct_slot {
-                ClassifiedError {
-                    error: e.clone(),
-                    origin: ErrorOrigin::TranslationSegment,
-                    slot_id: Some(slot.slot_id.clone()),
-                }
-            } else if is_preamble || preamble_compat_msg {
+            if is_preamble || preamble_compat_msg {
                 ClassifiedError {
                     error: e.clone(),
                     origin: ErrorOrigin::MirrorPreamble,
                     slot_id: None,
+                }
+            } else if let Some(slot) = direct_slot {
+                ClassifiedError {
+                    error: e.clone(),
+                    origin: ErrorOrigin::TranslationSegment,
+                    slot_id: Some(slot.slot_id.clone()),
                 }
             } else {
                 ClassifiedError {
@@ -357,6 +382,8 @@ fn looks_like_cjk_or_engine_compat(e: &TexError) -> bool {
         "Unicode character",
         "Missing character",
         "cannot be found",
+        "not loadable",
+        "Metric (TFM) file",
         "Option clash for package",
         "pdfoutput",
         "pdfminorversion",
@@ -368,8 +395,9 @@ fn looks_like_cjk_or_engine_compat(e: &TexError) -> bool {
     .any(|needle| text.contains(needle))
 }
 
-/// Select the subset of `slots` relevant to `actionable` errors (direct hits
-/// plus nearby translated segments within `SLOT_NEAR_LINES`), in document order.
+/// Select the subset of `slots` relevant to `actionable` errors (direct hits,
+/// runaway/EOF unbalanced-brace suspects, and nearby translated segments within
+/// `SLOT_NEAR_LINES`), in document order.
 pub fn relevant_slots<'a>(
     all_slots: &'a [MirrorSlot],
     actionable: &[ClassifiedError],
@@ -380,6 +408,9 @@ pub fn relevant_slots<'a>(
 
     // First: directly matched slots.
     for ce in actionable {
+        if picked.len() >= MAX_SLOTS {
+            break;
+        }
         if let Some(id) = &ce.slot_id
             && let Some(slot) = all_slots.iter().find(|s| s.slot_id == *id)
             && seen.insert(slot.slot_id.as_str())
@@ -388,8 +419,59 @@ pub fn relevant_slots<'a>(
         }
     }
 
-    // Second: slots near any actionable error line in the same file.
+    // Second: when an actionable runaway/EOF/brace error has no direct slot
+    // match (or no line number, e.g. `File ended while scanning use of \textbf`),
+    // scan translated slots for unbalanced `{`/`}` before nearby-line windows
+    // can fill `MAX_SLOTS`.
+    let unresolved_brace_files: Vec<&str> = actionable
+        .iter()
+        .filter(|ce| {
+            looks_like_runaway_or_brace_error(&ce.error)
+                && (ce.slot_id.is_none() || ce.error.line.or(ce.error.file_line).is_none())
+        })
+        .map(|ce| ce.error.file.as_deref().unwrap_or(root_file))
+        .collect();
+    if !unresolved_brace_files.is_empty() && picked.len() < MAX_SLOTS {
+        let mut introduced: Vec<&'a MirrorSlot> = Vec::new();
+        let mut inherited_unbalanced: Vec<&'a MirrorSlot> = Vec::new();
+        for slot in all_slots.iter().filter(|s| !s.untranslated) {
+            let trans_bal = brace_balance(&slot.translation);
+            if !is_unbalanced_braces(trans_bal) {
+                continue;
+            }
+            let orig_bal = brace_balance(&slot.original);
+            if trans_bal != orig_bal {
+                introduced.push(slot);
+            } else {
+                inherited_unbalanced.push(slot);
+            }
+        }
+        let suspects = if !introduced.is_empty() {
+            introduced
+        } else {
+            inherited_unbalanced
+        };
+        // Prioritize slots in files named by the unresolved brace errors, then
+        // check remaining files (an unclosed brace in an `\input`ed file is
+        // commonly reported at EOF of the root file).
+        for same_file in [true, false] {
+            for slot in &suspects {
+                if picked.len() >= MAX_SLOTS {
+                    break;
+                }
+                let matches_file = unresolved_brace_files.contains(&slot.file.as_str());
+                if matches_file == same_file && seen.insert(slot.slot_id.as_str()) {
+                    picked.push(slot);
+                }
+            }
+        }
+    }
+
+    // Third: slots near any actionable error line in the same file.
     for ce in actionable {
+        if picked.len() >= MAX_SLOTS {
+            break;
+        }
         let file = ce.error.file.as_deref().unwrap_or(root_file);
         let Some(line) = ce.error.line.or(ce.error.file_line) else {
             continue;
@@ -409,12 +491,9 @@ pub fn relevant_slots<'a>(
                 }
             }
         }
-        if picked.len() >= MAX_SLOTS {
-            break;
-        }
     }
 
-    // Third: structure-rejected slots (help explain untranslated gaps).
+    // Fourth: structure-rejected slots (help explain untranslated gaps).
     for slot in all_slots.iter().filter(|s| s.structure_rejected) {
         if picked.len() >= MAX_SLOTS {
             break;
@@ -432,6 +511,76 @@ pub fn relevant_slots<'a>(
         .collect();
     picked.sort_by_key(|s| order.get(s.slot_id.as_str()).copied().unwrap_or(usize::MAX));
     picked
+}
+
+fn looks_like_runaway_or_brace_error(e: &TexError) -> bool {
+    let text = format!("{}\n{}", e.message, e.context);
+    [
+        "File ended while scanning",
+        "Runaway argument",
+        "Missing } inserted",
+        "Paragraph ended before",
+        "Too many }'s",
+        "Emergency stop",
+        "Extra }, or forgotten",
+        "has an extra }",
+        "end occurred inside a group",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+/// Compute `(net_depth, min_depth)` of unescaped `{` and `}` in `text`,
+/// skipping protected `Math`, `Code`, `Command`, and `Comment` spans.
+fn brace_balance(text: &str) -> (isize, isize) {
+    let skip: Vec<std::ops::Range<usize>> = spans(text, Mode::Latex)
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.kind,
+                SpanKind::Math | SpanKind::Code | SpanKind::Command | SpanKind::Comment
+            )
+        })
+        .map(|s| s.range)
+        .collect();
+
+    let b = text.as_bytes();
+    let mut depth: isize = 0;
+    let mut min_depth: isize = 0;
+    let mut skip_idx = 0usize;
+    let mut i = 0usize;
+
+    while i < b.len() {
+        while skip_idx < skip.len() && skip[skip_idx].end <= i {
+            skip_idx += 1;
+        }
+        if skip_idx < skip.len() && i >= skip[skip_idx].start {
+            i = skip[skip_idx].end;
+            continue;
+        }
+        match b[i] {
+            b'\\' => {
+                // Skip escaped single byte (`\{`, `\}`, `\\`, `\%`, ...), so
+                // `\{` and `\}` are not counted while `\\{` still counts `{`.
+                i += 2;
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                min_depth = min_depth.min(depth);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (depth, min_depth)
+}
+
+fn is_unbalanced_braces((net, min_depth): (isize, isize)) -> bool {
+    net != 0 || min_depth < 0
 }
 
 /// Build numbered excerpts around `error_lines` (1-based) in `text`.
@@ -678,12 +827,13 @@ fn mirror_hints(errors: &[ClassifiedError]) -> String {
     if says("Missing $ inserted") || says("Extra alignment tab") || says("Misplaced alignment tab") {
         out.push(" \"Missing $ inserted\" or alignment tab errors in translations usually come from an unescaped underscore `_`, caret `^`, ampersand `&`, or a missing `$` delimiter in translated prose.");
     }
-    if says("Runaway argument")
+    if says("File ended while scanning")
+        || says("Runaway argument")
         || says("Paragraph ended before")
         || says("Too many }'s")
         || says("Missing } inserted")
     {
-        out.push(" Brace/runaway errors are often reported a few lines after the offending translated paragraph: check every `{` and `}` inside the preceding segments in <segments>.");
+        out.push(" Brace/runaway errors are often reported a few lines after (or at EOF of) the offending translated paragraph: check every `{` and `}` inside the segments in <segments>.");
     }
     if says("Undefined color model") {
         out.push(" \"Undefined color model\" in TikZ happens when a color was defined before xcolor loaded.");

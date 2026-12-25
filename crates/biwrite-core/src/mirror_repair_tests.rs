@@ -238,3 +238,237 @@ fn fix_prompt_includes_environment_errors_and_readonly_originals() {
     assert!(user.contains("Missing $ inserted."));
     assert!(user.contains("unescaped underscore"));
 }
+
+fn reference_inclusive_lines(text: &str, range: std::ops::Range<usize>) -> RangeInclusive<usize> {
+    let r = repair::lines_of(text, &range);
+    r.start..=r.end.saturating_sub(1).max(r.start)
+}
+
+#[test]
+fn compose_mapped_incremental_line_ranges_match_reference_lines_of() {
+    let text = concat!(
+        "\\documentclass{article}\n",
+        "\\begin{document}\n",
+        "\\section{First Section}\n",
+        "Line one of para 1.\n",
+        "Line two of para 1.\n\n",
+        "\\begin{equation}\n",
+        "x = y + z\n",
+        "\\end{equation}\n\n",
+        "Single line para 2.\n\n",
+        "Line A of para 3.\n",
+        "Line B of para 3.\n",
+        "Line C of para 3.\n",
+        "\\end{document}\n",
+    );
+    let doc = doc_of(text);
+    let mapped = compose_mapped("main.tex", &doc, true, |seg| {
+        let src = seg.segment.content(doc.text());
+        if src == "First Section" {
+            Some(Insert::machine("第一节"))
+        } else if src.contains("para 1") {
+            // Shrink 2 source lines to 1 mirror line.
+            Some(Insert::machine("第一段译文。"))
+        } else if src.contains("para 2") {
+            // Expand 1 source line to 3 mirror lines.
+            Some(Insert::machine("第二段第一行。\n第二段第二行。\n第二段第三行。"))
+        } else {
+            // Leave para 3 untranslated.
+            None
+        }
+    });
+
+    assert_eq!(mapped.slots.len(), 4);
+
+    // Reconstruct exact byte offsets in `mapped.text` and `text` to assert
+    // 100% identity with `repair::lines_of`.
+    let mut mirror_cursor = 0usize;
+    let mut seg_iter = doc
+        .segments()
+        .iter()
+        .filter(|s| s.segment.kind.is_translatable() && !s.segment.content(doc.text()).trim().is_empty());
+
+    for slot in &mapped.slots {
+        let seg = seg_iter.next().unwrap();
+        let expected_src = reference_inclusive_lines(doc.text(), seg.segment.content.clone());
+        assert_eq!(
+            slot.source_lines, expected_src,
+            "source_lines mismatch for {}",
+            slot.slot_id
+        );
+
+        let found_at = mapped.text[mirror_cursor..]
+            .find(&slot.translation)
+            .expect("slot translation must appear in composed mirror");
+        let start = mirror_cursor + found_at;
+        let end = start + slot.translation.len();
+        mirror_cursor = end;
+        let expected_mir = reference_inclusive_lines(&mapped.text, start..end);
+        assert_eq!(
+            slot.mirror_lines, expected_mir,
+            "mirror_lines mismatch for {}",
+            slot.slot_id
+        );
+    }
+}
+
+fn make_slot(
+    file: &str,
+    ordinal: usize,
+    line: usize,
+    original: &str,
+    translation: &str,
+    untranslated: bool,
+) -> MirrorSlot {
+    MirrorSlot {
+        slot_id: format!("{file}#{ordinal}"),
+        file: file.to_owned(),
+        ordinal,
+        segment_id: Some(ordinal as u64),
+        source_hash: format!("hash{ordinal}"),
+        kind: SegmentKind::Paragraph,
+        mirror_lines: line..=line,
+        source_lines: line..=line,
+        original: original.to_owned(),
+        translation: translation.to_owned(),
+        untranslated,
+        structure_rejected: false,
+    }
+}
+
+#[test]
+fn relevant_slots_locates_unclosed_brace_on_eof_runaway_error() {
+    // Culprit is at line 10; 20 clean paragraphs follow down to EOF (line 210),
+    // far outside the ±15-line window and exceeding MAX_SLOTS near EOF.
+    let mut slots = vec![
+        make_slot("main.tex", 1, 5, "Intro.", "引言。", false),
+        make_slot(
+            "main.tex",
+            2,
+            10,
+            "We highlight \\textbf{important} results.",
+            "我们强调 \\textbf{未闭合花括号故障",
+            false,
+        ),
+    ];
+    for idx in 3..=25 {
+        slots.push(make_slot(
+            "main.tex",
+            idx,
+            190 + idx,
+            "Clean paragraph.",
+            "正常段落。",
+            false,
+        ));
+    }
+
+    // Case 1: `line: None` (typical `File ended while scanning use of \textbf .`)
+    let eof_none = vec![ClassifiedError {
+        error: TexError {
+            line: None,
+            file: Some("main.tex".into()),
+            file_line: None,
+            message: "File ended while scanning use of \\textbf .".into(),
+            context: "<inserted text> \n                \\par ".into(),
+        },
+        origin: ErrorOrigin::MirrorOther,
+        slot_id: None,
+    }];
+    let picked = relevant_slots(&slots, &eof_none, "main.tex");
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].slot_id, "main.tex#2");
+
+    // Case 2: Error reported at EOF line 220 with 20 innocent slots nearby
+    // (must still include `main.tex#2` before nearby slots fill MAX_SLOTS).
+    let eof_line = vec![ClassifiedError {
+        error: TexError {
+            line: Some(220),
+            file: Some("main.tex".into()),
+            file_line: None,
+            message: "Emergency stop.".into(),
+            context: "File ended while scanning use of \\textbf .".into(),
+        },
+        origin: ErrorOrigin::MirrorOther,
+        slot_id: None,
+    }];
+    let picked2 = relevant_slots(&slots, &eof_line, "main.tex");
+    assert!(picked2.len() <= MAX_SLOTS);
+    assert!(
+        picked2.iter().any(|s| s.slot_id == "main.tex#2"),
+        "expected culprit main.tex#2 in {picked2:?}"
+    );
+    // Document order is preserved (`main.tex#2` comes first).
+    assert_eq!(picked2[0].slot_id, "main.tex#2");
+}
+
+#[test]
+fn relevant_slots_brace_scan_respects_escapes_protected_spans_and_origin() {
+    let slots = vec![
+        // Escaped braces `\{`, `\}`, protected math, `\verb`, `%` comment, and `\cite` are balanced.
+        make_slot(
+            "main.tex",
+            1,
+            10,
+            "Set $\\{a, b\\}$ with \\verb|{| and \\cite{k}.",
+            "集合 \\{非组\\} 与 $f(x) = \\{a$ 及 \\verb|{unclosed| 和 \\cite{k}。 % 注释里的 {",
+            false,
+        ),
+        // Untranslated slot with unbalanced brace is ignored.
+        make_slot(
+            "main.tex",
+            2,
+            20,
+            "{\\color{blue} Untranslated raw group.",
+            "{\\color{blue} Untranslated raw group.",
+            true,
+        ),
+        // Translated slot that preserved the exact same cross-paragraph brace as source.
+        make_slot(
+            "main.tex",
+            3,
+            30,
+            "{\\color{blue} First highlighted paragraph.",
+            "{\\color{blue} 第一段高亮译文。",
+            false,
+        ),
+        // Translated slot in an included file that introduced an extra `}` (or reversed `} {`).
+        make_slot(
+            "sections/method.tex",
+            1,
+            40,
+            "Method description.",
+            "方法描述}多了一个右括号{。",
+            false,
+        ),
+    ];
+
+    let err = vec![ClassifiedError {
+        error: TexError {
+            line: None,
+            file: Some("main.tex".into()),
+            file_line: None,
+            message: "Too many }'s.".into(),
+            context: String::new(),
+        },
+        origin: ErrorOrigin::MirrorOther,
+        slot_id: None,
+    }];
+
+    let picked = relevant_slots(&slots, &err, "main.tex");
+    let ids: Vec<&str> = picked.iter().map(|s| s.slot_id.as_str()).collect();
+    assert_eq!(ids, vec!["sections/method.tex#1"]);
+
+    // Non-runaway error with `line: None` should NOT trigger brace scanning.
+    let unrelated = vec![ClassifiedError {
+        error: TexError {
+            line: None,
+            file: Some("main.tex".into()),
+            file_line: None,
+            message: "No PDF was produced.".into(),
+            context: String::new(),
+        },
+        origin: ErrorOrigin::MirrorOther,
+        slot_id: None,
+    }];
+    assert!(relevant_slots(&slots, &unrelated, "main.tex").is_empty());
+}

@@ -24,8 +24,9 @@ use similar::{Algorithm, DiffOp, capture_diff_slices, capture_diff_slices_deadli
 
 use crate::hash::ContentHash;
 use crate::lang::tokens;
+use crate::latex_cst::{LatexEngine, PreambleIndex};
 use crate::mode::Mode;
-use crate::segment::{Segment, SegmentKind, segment};
+use crate::segment::{Segment, SegmentKind, segment_with};
 
 /// Minimum similarity for an edited segment to keep the ID of the segment it
 /// replaced (keeps the block in place while its translation is refreshed).
@@ -94,6 +95,8 @@ pub struct ApplyReport {
 pub struct DocumentModel {
     text: String,
     mode: Mode,
+    latex_engine: LatexEngine,
+    preamble: Option<PreambleIndex>,
     segments: Vec<DocSegment>,
     next_id: u64,
 }
@@ -102,10 +105,28 @@ impl DocumentModel {
     /// Create an empty document. `first_id` lets callers keep IDs unique
     /// across documents opened in the same session.
     pub fn new(first_id: u64) -> Self {
+        Self::with_engine(first_id, LatexEngine::default())
+    }
+
+    /// Create an empty document using an explicit [`LatexEngine`].
+    pub fn with_engine(first_id: u64, engine: LatexEngine) -> Self {
         Self {
+            latex_engine: engine,
             next_id: first_id,
             ..Self::default()
         }
+    }
+
+    pub fn set_preamble(&mut self, preamble: Option<PreambleIndex>) {
+        self.preamble = preamble;
+    }
+
+    pub fn latex_engine(&self) -> LatexEngine {
+        self.latex_engine
+    }
+
+    pub fn preamble(&self) -> Option<&PreambleIndex> {
+        self.preamble.as_ref()
     }
 
     pub fn text(&self) -> &str {
@@ -147,13 +168,14 @@ impl DocumentModel {
         mode: Mode,
         expected: &[Replacement],
     ) -> ApplyReport {
-        let new: Vec<(Segment, ContentHash)> = segment(&text, mode)
-            .into_iter()
-            .map(|s| {
-                let hash = hash_segment(&s, &text);
-                (s, hash)
-            })
-            .collect();
+        let new: Vec<(Segment, ContentHash)> =
+            segment_with(&text, mode, self.latex_engine, self.preamble.as_ref())
+                .into_iter()
+                .map(|s| {
+                    let hash = hash_segment(&s, &text);
+                    (s, hash)
+                })
+                .collect();
         let ids = align(&self.segments, &self.text, &new, &text, expected);
 
         let mut report = ApplyReport::default();

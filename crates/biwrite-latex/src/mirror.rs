@@ -21,10 +21,43 @@ pub const CHECK_MIRROR_DIR: &str = ".biwrite/check-mirror";
 /// Where the source-language baseline check runs during mirror diagnosis.
 pub const CHECK_BASELINE_DIR: &str = ".biwrite/check-baseline";
 
-/// pdfTeX registers that XeTeX lacks, defined as plain counters when
-/// missing so `\pdfoutput=1` and the like do not stop the build.
-const PDFTEX_GUARD: &str = "\\ifdefined\\pdfoutput\\else\\newcount\\pdfoutput\\fi\
-\\ifdefined\\pdfminorversion\\else\\newcount\\pdfminorversion\\fi";
+/// XeTeX-only compatibility guard injected on line 1 (adding zero newlines)
+/// so documents written for pdfLaTeX compile cleanly as XeLaTeX mirrors:
+/// - Under XeTeX (`\ifdefined\XeTeXversion`), `\ifpdf` is false (XeTeX emits
+///   XDV rather than direct pdfTeX PDF), so legacy classes and styles (such as
+///   `siamproceedings`/`siamart`) take their `\else` branch and load
+///   `dvips`-only packages (`hypdvips`, `breakurl`) that error on XeTeX's
+///   `hxetex.def` driver or emit PostScript `\headerps@out` specials.
+/// - `\usepackage[utf8]{inputenc}` is a no-op under XeTeX and omits
+///   `\DeclareUnicodeCharacter`, so preambles that declare fallback glyphs
+///   (e.g. `\DeclareUnicodeCharacter{211D}{\ensuremath{\mathbb R}}`) would
+///   otherwise error with `Undefined control sequence`.
+///
+/// Stays a complete no-op under pdfTeX and LuaTeX.
+const XETEX_COMPAT_GUARD: &str = "\\ifdefined\\XeTeXversion\
+\\expandafter\\def\\csname ver@hypdvips.sty\\endcsname{9999/12/31}\
+\\expandafter\\def\\csname ver@breakurl.sty\\endcsname{9999/12/31}\
+\\expandafter\\def\\csname opt@breakurl.sty\\endcsname{preserveurlmacro,hyphenbreaks,anythingbreaks,vertfit}\
+\\providecommand\\DeclareUnicodeCharacter[2]{}\
+\\AtBeginDocument{\\providecommand\\burl{\\url}}\\fi";
+
+/// pdfTeX-only integer register directives commonly found in arXiv preambles.
+/// Defining a fake `\newcount\pdfoutput` under XeTeX tricks `ifpdf`,
+/// `hyperref`, and `microtype` into selecting pdfTeX drivers and crashing on
+/// pdfTeX-only primitives (`\pdfcatalog`, `\pdfdest`, `\pdfprotrudechars`).
+/// Instead we wrap assignments in the mirror preamble with `\ifdefined`,
+/// preserving exact line numbers and leaving `\pdfoutput` undefined in XeTeX.
+const PDFTEX_INT_DIRECTIVES: &[&str] = &[
+    "pdfoutput",
+    "pdfminorversion",
+    "pdfcompresslevel",
+    "pdfobjcompresslevel",
+    "pdfinclusioncopyfonts",
+    "pdfimageresolution",
+    "pdfpkresolution",
+    "pdfdecimaldigits",
+    "pdfgentounicode",
+];
 
 /// The mirror text with Chinese support: `ctex` (plain scheme, so headings
 /// and dates stay as the class sets them) loaded right before
@@ -46,16 +79,18 @@ pub fn with_chinese(text: &str) -> String {
 ///   in the composed mirror).
 pub fn with_chinese_compat(text: &str, extra_preamble: &str) -> (String, usize, Option<usize>) {
     let extra = extra_preamble.trim();
-    let mut out = String::with_capacity(text.len() + extra.len() + 180);
-    out.push_str(PDFTEX_GUARD);
+    let mut out = String::with_capacity(text.len() + extra.len() + XETEX_COMPAT_GUARD.len() + 128);
+    if !text.starts_with(XETEX_COMPAT_GUARD) {
+        out.push_str(XETEX_COMPAT_GUARD);
+    }
     let needs_ctex = !crate::cjk::supported(text);
     let begin_at = begin_document(text);
     let begin_line = begin_at.map(|at| text[..at].matches('\n').count() + 1);
     let Some(at) = begin_at else {
-        out.push_str(text);
+        out.push_str(&sanitize_pdftex_preamble(text));
         return (out, 0, None);
     };
-    out.push_str(&text[..at]);
+    out.push_str(&sanitize_pdftex_preamble(&text[..at]));
     if needs_ctex {
         out.push_str("\\usepackage[UTF8,scheme=plain]{ctex}");
     }
@@ -69,6 +104,134 @@ pub fn with_chinese_compat(text: &str, extra_preamble: &str) -> (String, usize, 
     };
     out.push_str(&text[at..]);
     (out, added_lines, begin_line)
+}
+
+/// Guard pdfTeX-only integer register assignments (e.g. `\pdfoutput=1`,
+/// `\pdfminorversion=7`, `\pdfcompresslevel=9`) in `preamble` outside `%`
+/// comments with `\ifdefined\<reg>...\fi` so XeTeX skips them without defining
+/// fake pdfTeX counters and without changing any line number.
+fn sanitize_pdftex_preamble(preamble: &str) -> String {
+    let mut out = String::with_capacity(preamble.len() + 64);
+    for line in preamble.split_inclusive('\n') {
+        let code_end = line_code_end(line);
+        let code = &line[..code_end];
+        let bytes = code.as_bytes();
+        let mut copied = 0usize;
+        let mut i = 0usize;
+
+        while i < bytes.len() {
+            if bytes[i] != b'\\' {
+                i += 1;
+                continue;
+            }
+            let Some(&next) = bytes.get(i + 1) else {
+                break;
+            };
+            if !next.is_ascii_alphabetic() {
+                // Skip escaped single character (`\\`, `\%`, `\{`, etc.).
+                let ch_len = code[i + 1..].chars().next().map_or(1, char::len_utf8);
+                i += 1 + ch_len;
+                continue;
+            }
+            let mut name_end = i + 2;
+            while name_end < bytes.len() && bytes[name_end].is_ascii_alphabetic() {
+                name_end += 1;
+            }
+            let name = &code[i + 1..name_end];
+            if PDFTEX_INT_DIRECTIVES.contains(&name)
+                && let Some(assign_len) = int_assignment_len(&code[name_end..])
+                && ends_with_cs(&code[..i], "ifnum").is_none()
+            {
+                let wrap_start = ends_with_cs(&code[copied..i], "global")
+                    .map_or(i, |rel| copied + rel);
+                if !already_ifdefined_guarded(&code[..wrap_start], name) {
+                    let val_end = name_end + assign_len;
+                    out.push_str(&line[copied..wrap_start]);
+                    out.push_str("\\ifdefined\\");
+                    out.push_str(name);
+                    out.push_str(&line[wrap_start..val_end]);
+                    out.push_str("\\fi");
+                    copied = val_end;
+                    i = val_end;
+                    continue;
+                }
+            }
+            i = name_end;
+        }
+        out.push_str(&line[copied..]);
+    }
+    out
+}
+
+/// Byte offset of the first unescaped `%` comment in `line`, or `line.len()`.
+fn line_code_end(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let ch_len = line[i + 1..].chars().next().map_or(0, char::len_utf8);
+                i += 1 + ch_len;
+            }
+            b'%' => return i,
+            _ => i += 1,
+        }
+    }
+    line.len()
+}
+
+/// If `rest` begins with an optional `=` and signed integer literal (TeX
+/// integer assignment value), returns its byte length.
+fn int_assignment_len(rest: &str) -> Option<usize> {
+    let b = rest.as_bytes();
+    let mut k = 0;
+    while matches!(b.get(k), Some(b' ' | b'\t')) {
+        k += 1;
+    }
+    if b.get(k) == Some(&b'=') {
+        k += 1;
+        while matches!(b.get(k), Some(b' ' | b'\t')) {
+            k += 1;
+        }
+    }
+    while matches!(b.get(k), Some(b'+' | b'-')) {
+        k += 1;
+        while matches!(b.get(k), Some(b' ' | b'\t')) {
+            k += 1;
+        }
+    }
+    let digits_start = k;
+    while matches!(b.get(k), Some(b'0'..=b'9')) {
+        k += 1;
+    }
+    (k > digits_start).then_some(k)
+}
+
+/// If `prefix` (ignoring trailing spaces/tabs) ends with `\{cs}` where the
+/// leading `\` is not escaped, returns the byte offset of that `\`.
+fn ends_with_cs(prefix: &str, cs: &str) -> Option<usize> {
+    let trimmed = prefix.trim_end_matches([' ', '\t']);
+    let rest = trimmed.strip_suffix(cs)?;
+    let slash_pos = rest.len().checked_sub(1)?;
+    if rest.as_bytes()[slash_pos] != b'\\' {
+        return None;
+    }
+    let prev_slashes = rest.as_bytes()[..slash_pos]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count();
+    if prev_slashes % 2 == 1 {
+        return None;
+    }
+    Some(slash_pos)
+}
+
+/// Whether `prefix` immediately ends with `\ifdefined\<name>` (ignoring spaces).
+fn already_ifdefined_guarded(prefix: &str, name: &str) -> bool {
+    ends_with_cs(prefix, name)
+        .and_then(|pos| ends_with_cs(&prefix[..pos], "ifdefined"))
+        .is_some()
 }
 
 /// Inject optional mirror-only preamble compatibility lines without adding
@@ -239,16 +402,79 @@ mod tests {
             line,
             "\\usepackage[UTF8,scheme=plain]{ctex}\\begin{document}"
         );
-        assert!(zh.starts_with("\\ifdefined\\pdfoutput"));
+        // Never defines a fake `\newcount\pdfoutput` that fools ifpdf/hyperref/microtype.
+        assert!(!zh.contains("\\newcount\\pdfoutput"));
+        assert!(!zh.contains("\\newcount\\pdfminorversion"));
+        assert!(zh.starts_with(XETEX_COMPAT_GUARD));
+        assert!(
+            zh.lines()
+                .next()
+                .unwrap()
+                .ends_with("\\ifdefined\\pdfoutput\\pdfoutput=1\\fi")
+        );
         assert!(zh.lines().nth(2).unwrap().starts_with('%'));
     }
 
     #[test]
     fn documents_with_chinese_support_are_left_alone() {
         let doc = "\\documentclass{ctexart}\n\\begin{document}\nx\n\\end{document}\n";
-        assert_eq!(with_chinese(doc), format!("{PDFTEX_GUARD}{doc}"));
+        assert_eq!(with_chinese(doc), format!("{XETEX_COMPAT_GUARD}{doc}"));
+        assert_eq!(with_chinese(doc).lines().count(), doc.lines().count());
         let doc = "\\documentclass{article}\n\\usepackage[UTF8]{ctex}\n\\begin{document}\n\\end{document}";
         assert!(!with_chinese(doc).contains("scheme=plain"));
+    }
+
+    #[test]
+    fn pdftex_directives_are_guarded_without_faking_pdfoutput_or_shifting_lines() {
+        let doc = concat!(
+            "\\pdfoutput=1 % arXiv\n",
+            "\\documentclass{article}\n",
+            "\\pdfminorversion = 7\n",
+            "\\pdfcompresslevel=9\n",
+            "\\pdfobjcompresslevel=2\n",
+            "\\global\\pdfoutput=1\n",
+            "% \\pdfoutput=1 in comment\n",
+            "\\ifdefined\\pdfminorversion\\pdfminorversion=7\\relax\\fi\n",
+            "\\ifnum\\pdfoutput=1\\relax\\fi\n",
+            "\\ifx\\pdfoutput\\undefined\\else\\pdfoutput=1\\fi\n",
+            "\\begin{document}\n",
+            "Body mentions \\pdfoutput=1 literally.\n",
+            "\\end{document}\n",
+        );
+        let zh = with_chinese(doc);
+        assert_eq!(zh.lines().count(), doc.lines().count());
+        let ls: Vec<&str> = zh.lines().collect();
+        assert!(ls[0].ends_with("\\ifdefined\\pdfoutput\\pdfoutput=1\\fi % arXiv"));
+        assert_eq!(ls[1], "\\documentclass{article}");
+        assert_eq!(
+            ls[2],
+            "\\ifdefined\\pdfminorversion\\pdfminorversion = 7\\fi"
+        );
+        assert_eq!(
+            ls[3],
+            "\\ifdefined\\pdfcompresslevel\\pdfcompresslevel=9\\fi"
+        );
+        assert_eq!(
+            ls[4],
+            "\\ifdefined\\pdfobjcompresslevel\\pdfobjcompresslevel=2\\fi"
+        );
+        assert_eq!(
+            ls[5],
+            "\\ifdefined\\pdfoutput\\global\\pdfoutput=1\\fi"
+        );
+        assert_eq!(ls[6], "% \\pdfoutput=1 in comment");
+        assert_eq!(
+            ls[7],
+            "\\ifdefined\\pdfminorversion\\pdfminorversion=7\\relax\\fi"
+        );
+        assert_eq!(ls[8], "\\ifnum\\pdfoutput=1\\relax\\fi");
+        assert_eq!(
+            ls[9],
+            "\\ifx\\pdfoutput\\undefined\\else\\ifdefined\\pdfoutput\\pdfoutput=1\\fi\\fi"
+        );
+        assert_eq!(ls[11], "Body mentions \\pdfoutput=1 literally.");
+        // Calling `with_chinese` twice is idempotent.
+        assert_eq!(with_chinese(&zh), zh);
     }
 
     #[test]

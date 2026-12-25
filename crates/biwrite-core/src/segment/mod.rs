@@ -16,6 +16,7 @@ use std::ops::Range;
 
 use serde::Serialize;
 
+use crate::latex_cst::{LatexEngine, PreambleIndex, segment_latex_cst};
 use crate::mode::Mode;
 
 pub(crate) use builder::{Builder, Line, lines};
@@ -90,12 +91,26 @@ impl Segment {
     }
 }
 
-/// Split `text` into segments according to `mode`.
+/// Split `text` into segments according to `mode` using the default LaTeX engine.
 pub fn segment(text: &str, mode: Mode) -> Vec<Segment> {
+    segment_with(text, mode, LatexEngine::default(), None)
+}
+
+/// Split `text` into segments according to `mode`, selecting the LaTeX engine
+/// and optional merged project [`PreambleIndex`].
+pub fn segment_with(
+    text: &str,
+    mode: Mode,
+    engine: LatexEngine,
+    preamble: Option<&PreambleIndex>,
+) -> Vec<Segment> {
     match mode {
         Mode::Plain => plain(text),
         Mode::Markdown => markdown::segment(text),
-        Mode::Latex => latex::segment(text),
+        Mode::Latex => match engine {
+            LatexEngine::Legacy => latex::segment(text),
+            LatexEngine::Cst => segment_latex_cst(text, preamble),
+        },
     }
 }
 

@@ -211,8 +211,28 @@ fn multi_line_caption_with_short_title() {
 
 #[test]
 fn caption_lookalikes_are_not_captions() {
-    let text = "\\begin{figure}\n\\captionsetup{font=small}\n\\captionof{figure}{x}\n\\end{figure}";
-    assert_eq!(kinds(text), [skip(SkipReason::Float)]);
+    // `\captionsetup` and lookalikes are skipped, while `\captionof{figure}{x}`
+    // is cleanly extracted as a translatable caption under CST.
+    let text = "\\begin{figure}\n\\captionsetup{font=small}\n\\captionlistentry{ignored}\n\\captionof{figure}{x}\n\\end{figure}";
+    assert_segments(
+        text,
+        &[
+            "-Float: \\begin{figure}⏎\\captionsetup{font=small}⏎\\captionlistentry{ignored}",
+            "CAP: x",
+            "-Float: \\end{figure}",
+        ],
+    );
+    // Legacy engine skips the entire float for `\captionof`.
+    let legacy = crate::segment::segment_with(
+        "\\begin{figure}\n\\captionsetup{font=small}\n\\captionof{figure}{x}\n\\end{figure}",
+        Mode::Latex,
+        crate::LatexEngine::Legacy,
+        None,
+    );
+    assert_eq!(
+        legacy.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [skip(SkipReason::Float)]
+    );
 }
 
 #[test]
@@ -384,11 +404,17 @@ fn prose_before_equation_or_multiline_prose_braces_are_never_swallowed() {
     let inline = "\\textbf{Reserve budget.} \\begin{equation} x = 1 \\end{equation}";
     assert_eq!(kinds(inline), [P]);
 
-    // Multiline braced prose must keep its opening and closing braces inside the paragraph.
+    // Multiline braced prose keeps `{\em` and `}` as markup shells outside
+    // translatable content so translators never see dangling wrapper braces.
     let braced_prose = "{\\em\nSome italicized\nparagraph.\n}\n\nNext.";
     assert_segments(
         braced_prose,
-        &["P: {\\em⏎Some italicized⏎paragraph.⏎}", "P: Next."],
+        &[
+            "-Markup: {\\em",
+            "P: Some italicized⏎paragraph.",
+            "-Markup: }",
+            "P: Next.",
+        ],
     );
     check_invariants(braced_prose, Mode::Latex);
 }
