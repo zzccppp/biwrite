@@ -27,7 +27,7 @@
     type WebKitGestureEvent,
     type ZoomAnchor,
   } from "../pdfZoom";
-  import type { IssueView, PdfBox, PdfLang, PdfMenu, PdfPick } from "../types";
+  import type { IssueView, PdfBox, PdfLang, PdfMenu, PdfPick, ProjectTranslateView } from "../types";
 
   interface Props {
     store: LatexStore;
@@ -57,6 +57,8 @@
     onexportproject: () => void;
     /** Diagnose and safely repair translated-PDF errors without editing source. */
     ondiagnosemirror?: () => void;
+    /** Whole-paper translation progress for this project, if any. */
+    projectTranslate?: ProjectTranslateView | null;
   }
 
   let {
@@ -78,6 +80,7 @@
     onexporttex,
     onexportproject,
     ondiagnosemirror,
+    projectTranslate = null,
   }: Props = $props();
 
   let exportOpen = $state(false);
@@ -827,6 +830,33 @@
         </button>
       {/if}
     {/if}
+    {#if lang !== fileLang && projectTranslate && (projectTranslate.status === "running" || projectTranslate.status === "paused")}
+      <span
+        class="pt-pdf-pill"
+        class:paused={projectTranslate.status === "paused"}
+        title={projectTranslate.status === "paused"
+          ? t("pdf.projectPausedTitle", {
+              files: projectTranslate.completedFiles,
+              totalFiles: projectTranslate.totalFiles,
+              done: projectTranslate.completedSegments,
+              total: projectTranslate.totalSegments,
+            })
+          : t("pdf.projectTranslatingTitle", {
+              files: projectTranslate.completedFiles,
+              totalFiles: projectTranslate.totalFiles,
+              done: projectTranslate.completedSegments,
+              total: projectTranslate.totalSegments,
+            })}
+      >
+        {#if projectTranslate.status === "running"}
+          <span class="spinner" aria-hidden="true"></span>
+          {t("pdf.projectTranslating", { done: projectTranslate.completedSegments, total: projectTranslate.totalSegments })}
+        {:else}
+          <span class="pt-pause-dot" aria-hidden="true"></span>
+          {t("pdf.projectPaused", { done: projectTranslate.completedSegments, total: projectTranslate.totalSegments })}
+        {/if}
+      </span>
+    {/if}
     <span class="spacer"></span>
     <button class="icon" onclick={onlocate} disabled={!doc} title={t("pdf.locate", { key: `${mod}${alt}J` })} aria-label={t("pdf.locate", { key: `${mod}${alt}J` })}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5" /><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3" /></svg>
@@ -1074,6 +1104,30 @@
     border-top-color: var(--accent);
     border-radius: 50%;
     animation: spin 800ms linear infinite;
+  }
+  .pt-pdf-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px 2px;
+    border-radius: 10px;
+    border: 1px solid var(--accent-soft);
+    background: var(--accent-wash);
+    color: var(--accent);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pt-pdf-pill.paused {
+    border-color: var(--seal);
+    background: var(--seal-wash);
+    color: var(--seal);
+  }
+  .pt-pause-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
   .spacer {
     flex: 1;

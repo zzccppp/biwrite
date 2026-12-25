@@ -20,6 +20,7 @@ mod mirror_repair_commands;
 mod pairing;
 mod paper_view;
 mod project_copy;
+mod project_translate;
 mod provider_state;
 mod repair_commands;
 mod request_log;
@@ -303,6 +304,9 @@ pub fn run() {
             latex_commands::latex_export_tex,
             latex_commands::latex_save_flat,
             paper_view::latex_paper,
+            project_translate::project_translate_start,
+            project_translate::project_translate_stop,
+            project_translate::project_translate_status,
             image_fetch::latex_missing_images,
             image_fetch::latex_download_images,
             project_copy::latex_export_project,

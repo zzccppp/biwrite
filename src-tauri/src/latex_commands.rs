@@ -486,7 +486,7 @@ pub(crate) fn project(state: &Document) -> CommandResult<Project> {
 }
 
 /// The project of the `.tex` file at `path` whose text on disk is `saved`.
-fn project_of(state: &Document, path: &Path, saved: String) -> CommandResult<Project> {
+pub(crate) fn project_of(state: &Document, path: &Path, saved: String) -> CommandResult<Project> {
     let path = canonical(path);
     let last = state
         .latex
@@ -519,7 +519,7 @@ fn project_of(state: &Document, path: &Path, saved: String) -> CommandResult<Pro
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
-    /// The project folder's name.
+    /// The project folder's canonical path.
     pub folder: String,
     /// The root file, relative to the folder.
     pub root: String,
@@ -535,22 +535,21 @@ pub async fn latex_project(state: Doc) -> CommandResult<Option<ProjectView>> {
     let Ok(p) = project(&state) else {
         return Ok(None);
     };
-    let dir = p.dir.clone();
+    let preamble = crate::project_translate::project_preamble(&p.dir, &p.root, &p.root_text);
+    state.engine.set_preamble(Some(preamble));
+    let canon_dir = canonical(&p.dir);
+    let dir = canon_dir.clone();
     let files = tokio::task::spawn_blocking(move || latex::tex_files(&dir))
         .await
         .map_err(|e| CommandError::Task(e.to_string()))?;
     Ok(Some(ProjectView {
-        folder: p
-            .dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        root: relative(&p.root, &p.dir).unwrap_or_default(),
-        current: relative(&p.path, &p.dir).unwrap_or_default(),
+        folder: canon_dir.display().to_string(),
+        root: relative(&p.root, &canon_dir).unwrap_or_default(),
+        current: relative(&p.path, &canon_dir).unwrap_or_default(),
         engine: latex::engine_for(&p.root_text),
         files: files
             .iter()
-            .filter_map(|f| relative(&canonical(f), &p.dir))
+            .filter_map(|f| relative(&canonical(f), &canon_dir))
             .collect(),
     }))
 }

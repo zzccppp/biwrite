@@ -38,6 +38,7 @@ import type {
   PdfBox,
   PdfLang,
   ProjectCopy,
+  ProjectTranslateView,
   ProjectView,
   PromptView,
   ProviderConfig,
@@ -275,6 +276,10 @@ export const latexIpc = {
   downloadImages: (text: string) => invoke<DownloadedImage[]>("latex_download_images", { text }),
   /** The whole paper around the open document, for the translation pane. */
   paper: (text: string) => invoke<PaperView | null>("latex_paper", { text }),
+  /** Translate every file of the LaTeX project in the background (incremental via cache). */
+  projectTranslateStart: () => invoke<ProjectTranslateView>("project_translate_start"),
+  projectTranslateStop: () => invoke<ProjectTranslateView | null>("project_translate_stop"),
+  projectTranslateStatus: () => invoke<ProjectTranslateView | null>("project_translate_status"),
   /** The whole paper of a project of several files saved as one .tex file. */
   saveFlat: (text: string, document: number) => invoke<string | null>("latex_save_flat", { text, document }),
   /** The same, into a new folder with the files the paper builds with. */
@@ -337,6 +342,7 @@ export interface EngineEvents {
   onAssist(event: AssistEvent): void;
   onFills(fills: Fill[]): void;
   onSqueeze(event: SqueezeEvent): void;
+  onProjectTranslate(view: ProjectTranslateView): void;
   /** Settings changed in another window. */
   onSettings(): void;
   /** A file the system opened went into this (empty) window. */
@@ -355,6 +361,7 @@ export async function subscribe(handlers: EngineEvents): Promise<UnlistenFn> {
     win.listen<AssistEvent>("assist", (e) => handlers.onAssist(e.payload)),
     win.listen<Fill[]>("segment-fills", (e) => handlers.onFills(e.payload)),
     win.listen<SqueezeEvent>("squeeze", (e) => handlers.onSqueeze(e.payload)),
+    win.listen<ProjectTranslateView>("project-translate", (e) => handlers.onProjectTranslate(e.payload)),
     win.listen<string>("settings-changed", (e) => {
       if (e.payload !== win.label) handlers.onSettings();
     }),

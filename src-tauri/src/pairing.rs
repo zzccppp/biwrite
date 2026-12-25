@@ -414,9 +414,15 @@ pub fn open(
     // Figures waiting for the last document's save are not this one's.
     state.figures.clear();
     let mode = Mode::from_path(&path);
+    let preamble = if mode == Mode::Latex {
+        crate::project_translate::preamble_for_path(state, &path, file.text())
+    } else {
+        None
+    };
     let mut pair = None;
     // A Chinese file is the Chinese side: translated into English.
-    let alone = |state: &Document, text: &str| {
+    let alone = |state: &Document, text: &str, preamble: Option<biwrite_core::PreambleIndex>| {
+        state.engine.set_preamble(preamble);
         let home = written_in(text, mode).unwrap_or_default();
         state
             .engine
@@ -424,18 +430,32 @@ pub fn open(
     };
     let snapshot = match mirror {
         Some((mirror_path, mirror)) => {
+            state.engine.set_preamble(None);
             match load_paired(state, &path, file.text(), mode, mirror_path, mirror) {
                 Ok((snapshot, p)) => {
+                    if let Some(pre) = preamble {
+                        let plain_len = biwrite_core::segment::segment(file.text(), mode).len();
+                        let pre_len = biwrite_core::segment::segment_with(
+                            file.text(),
+                            mode,
+                            biwrite_core::LatexEngine::Cst,
+                            Some(&pre),
+                        )
+                        .len();
+                        if plain_len == pre_len {
+                            state.engine.set_preamble(Some(pre));
+                        }
+                    }
                     pair = Some(p);
                     snapshot
                 }
                 Err(e) => {
                     log::info!("not paired: {e}");
-                    alone(state, file.text())
+                    alone(state, file.text(), preamble)
                 }
             }
         }
-        None => alone(state, file.text()),
+        None => alone(state, file.text(), preamble),
     };
     log::info!(
         "opened {} ({:?}, {})",
@@ -451,6 +471,7 @@ pub fn open(
         home: snapshot.direction,
         ignored: None,
     };
+    state.project_translate.cleanup_orphaned(&state.app_arc());
     snapshot
 }
 

@@ -434,6 +434,7 @@ pub(crate) fn retarget(
         fs.home = new_home;
         fs.dirty = own != fs.file.text();
     }
+    state.project_translate.stop_for_doc(state);
     log::info!("the document is read as {} now", new_home.as_str());
     Ok(Some(snapshot))
 }
@@ -562,6 +563,7 @@ pub async fn retranslate_all(state: Doc) -> CommandResult<()> {
 #[tauri::command]
 pub async fn set_auto_translate(state: Doc, on: bool) -> CommandResult<()> {
     state.engine.set_auto_translate(on);
+    state.project_translate.set_paused_for_doc(&state, !on);
     Ok(())
 }
 

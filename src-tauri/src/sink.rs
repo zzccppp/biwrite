@@ -14,6 +14,7 @@ pub const EVENT_USAGE: &str = "usage";
 pub const EVENT_NOTICE: &str = "notice";
 pub const EVENT_REQUEST_LOG: &str = "request-log";
 pub const EVENT_FILLS: &str = "segment-fills";
+pub const EVENT_PROJECT_TRANSLATE: &str = "project-translate";
 
 pub struct TauriSink<R: Runtime = Wry> {
     app: AppHandle<R>,

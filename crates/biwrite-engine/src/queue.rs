@@ -410,6 +410,9 @@ fn prepare_job(st: &mut State, id: SegmentId, first: usize) -> Option<Job> {
     // Old and new text share one numbering, so unchanged math keeps its
     // placeholder in all three texts.
     let mut protector = Protector::numbered_from(st.doc.mode(), first);
+    if let Some(preamble) = &st.preamble {
+        protector = protector.with_preamble(preamble.clone());
+    }
     let masked = protector.mask(&source);
     let revision = previous.map(|(old_source, old_translation)| Revision {
         old_source: protector.mask_context(&old_source),
@@ -420,7 +423,11 @@ fn prepare_job(st: &mut State, id: SegmentId, first: usize) -> Option<Job> {
     let glossary = if first == 0 {
         st.glossary.relevant(&masked, direction)
     } else {
-        let masked = Protector::new(st.doc.mode()).mask(&source);
+        let mut p0 = Protector::new(st.doc.mode());
+        if let Some(preamble) = &st.preamble {
+            p0 = p0.with_preamble(preamble.clone());
+        }
+        let masked = p0.mask(&source);
         st.glossary.relevant(&masked, direction)
     };
     let key = st.cache_key_toward(direction, hash, glossary::fingerprint(&glossary));

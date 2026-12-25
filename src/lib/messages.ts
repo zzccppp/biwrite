@@ -525,6 +525,22 @@ export const messages = {
     en: "{n} paragraphs are not translated yet and appear in the original language.",
     zh: "有 {n} 段尚未翻译，暂以原文排版。",
   },
+  "pdf.projectTranslating": {
+    en: "Translating paper {done}/{total}",
+    zh: "整篇翻译中 {done}/{total}",
+  },
+  "pdf.projectTranslatingTitle": {
+    en: "Whole-paper translation in progress ({files}/{totalFiles} files, {done}/{total} paragraphs). Later sections in this PDF may still appear in the original language until recompiled.",
+    zh: "整篇论文正在后台翻译（{files}/{totalFiles} 文件，{done}/{total} 段）。未译完的章节在当前 PDF 中暂以原文排版，译完后重新编译即可更新。",
+  },
+  "pdf.projectPaused": {
+    en: "Paper paused {done}/{total}",
+    zh: "整篇翻译已暂停 {done}/{total}",
+  },
+  "pdf.projectPausedTitle": {
+    en: "Whole-paper translation is paused ({files}/{totalFiles} files, {done}/{total} paragraphs). Resume auto-translate to finish the remaining sections.",
+    zh: "整篇论文翻译已暂停（{files}/{totalFiles} 文件，{done}/{total} 段）。恢复自动翻译后会继续翻译剩余章节。",
+  },
   "pdf.locate": { en: "Find the cursor in the PDF ({key})", zh: "在 PDF 中定位光标（{key}）" },
   "pdf.zoomIn": { en: "Zoom in", zh: "放大" },
   "pdf.zoomOut": { en: "Zoom out", zh: "缩小" },
@@ -906,6 +922,48 @@ export const messages = {
   "pane.thisFile": { en: "This file", zh: "本文件" },
   "pane.wholePaper": { en: "Whole paper", zh: "全文" },
   "paper.open": { en: "Open {file} at this paragraph", zh: "打开 {file} 并选中这一段" },
+  "paper.translateAll": { en: "Translate all", zh: "译整篇" },
+  "paper.translateAllTitle": {
+    en: "Translate all {n} project files in the background, skipping cached paragraphs. Switching files does not interrupt it.",
+    zh: "后台增量翻译整篇论文全部 {n} 个文件，跳过已缓存段落，切换文件不会打断。",
+  },
+  "paper.translatingTitle": {
+    en: "Translating whole paper: {files}/{totalFiles} files · {done}/{total} paragraphs ({file})",
+    zh: "正在翻译整篇论文：{files}/{totalFiles} 文件 · {done}/{total} 段（当前：{file}）",
+  },
+  "paper.translatingTitleNoFile": {
+    en: "Translating whole paper: {files}/{totalFiles} files · {done}/{total} paragraphs",
+    zh: "正在翻译整篇论文：{files}/{totalFiles} 文件 · {done}/{total} 段",
+  },
+  "paper.pausedTitle": {
+    en: "Whole-paper translation paused ({files}/{totalFiles} files · {done}/{total} paragraphs). Click to resume.",
+    zh: "整篇论文翻译已暂停（{files}/{totalFiles} 文件 · {done}/{total} 段）。点击继续。",
+  },
+  "paper.stopTranslate": { en: "Stop whole-paper translation", zh: "停止整篇论文翻译" },
+  "projectTranslate.started": {
+    en: "Translating the whole paper in the background ({files} files). Switching files will not interrupt it.",
+    zh: "已开始后台翻译整篇论文（{files} 个文件），切换文件不会打断。",
+  },
+  "projectTranslate.startedSwapped": {
+    en: "Translating the whole paper in the background ({files} files, in the paper's source direction). Switching files will not interrupt it.",
+    zh: "已开始后台翻译整篇论文（{files} 个文件，按原文方向翻译），切换文件不会打断。",
+  },
+  "projectTranslate.resumed": {
+    en: "Resumed whole-paper translation ({files}/{totalFiles} files).",
+    zh: "已继续后台翻译整篇论文（{files}/{totalFiles} 文件）。",
+  },
+  "projectTranslate.done": {
+    en: "Whole-paper translation complete ({files} files, {segments} paragraphs).",
+    zh: "整篇论文翻译完成（{files} 个文件，{segments} 段）。",
+  },
+  "projectTranslate.doneFailed": {
+    en: "Whole-paper translation finished ({done}/{total} paragraphs, {failed} failed).",
+    zh: "整篇论文翻译结束（{done}/{total} 段，{failed} 段失败）。",
+  },
+  "projectTranslate.stopped": {
+    en: "Stopped whole-paper translation (completed paragraphs remain cached).",
+    zh: "已停止整篇论文翻译（已翻段落已保存缓存）。",
+  },
   "toolbar.saveAsFlat": { en: "Save as one .tex (sections merged)…", zh: "另存为单个 .tex（合并各节）…" },
   "toolbar.saveAsFlatHint": {
     en: "The main file with every section it includes put in place, this file as edited. The project stays as it is.",
@@ -971,19 +1029,50 @@ export const messages = {
     en: "Not available for a paired document: the paired file's paragraphs are your own translation, and machine translation would replace them",
     zh: "已配对的文档不可用：对应文件的段落是你自己的译文，机器翻译会替换它们",
   },
+  "toolbar.projectTranslate": { en: "Translate whole paper", zh: "翻译整篇论文" },
+  "toolbar.projectTranslateHint": {
+    en: "Incrementally translate all {n} project files in the background, skipping paragraphs already translated. Uninterrupted by file switching.",
+    zh: "后台增量翻译项目全部 {n} 个文件，跳过已译段落，切换文件不会打断。",
+  },
+  "toolbar.projectTranslateStop": { en: "Stop whole-paper translation", zh: "停止整篇翻译" },
+  "toolbar.projectTranslateResume": { en: "Resume whole-paper translation", zh: "继续整篇翻译" },
+  "toolbar.projectTranslateProgress": {
+    en: "{files}/{totalFiles} files · {done}/{total} paragraphs",
+    zh: "已完成 {files}/{totalFiles} 文件 · {done}/{total} 段",
+  },
+  "toolbar.projectTranslateProgressFile": {
+    en: "{files}/{totalFiles} files · {done}/{total} paragraphs · {file}",
+    zh: "已完成 {files}/{totalFiles} 文件 · {done}/{total} 段 · {file}",
+  },
+  "toolbar.projectTranslatePausedHint": {
+    en: "Paused at {files}/{totalFiles} files · {done}/{total} paragraphs. Click to resume.",
+    zh: "已暂停（{files}/{totalFiles} 文件 · {done}/{total} 段），点击继续。",
+  },
   "toolbar.retranslateAll": { en: "Retranslate every paragraph", zh: "重新翻译所有段落" },
   "toolbar.retranslateAllHint": {
     en: "Each paragraph is translated afresh, without the cache.",
     zh: "每段都重新请求翻译，不使用缓存。",
+  },
+  "toolbar.retranslateAllThisFileHint": {
+    en: "Current open file only: each paragraph is translated afresh, without the cache.",
+    zh: "仅当前打开文件：每段都重新请求翻译，不使用缓存。",
   },
   "toolbar.continue": { en: "Continue with the rest", zh: "继续翻译剩余段落" },
   "toolbar.continueHint": {
     en: "Only paragraphs without a translation or whose translation failed, also while translation is paused.",
     zh: "只翻译还没有译文或翻译失败的段落，暂停自动翻译时也会执行。",
   },
+  "toolbar.continueThisFileHint": {
+    en: "Current open file only: translates paragraphs without a translation or whose translation failed, also while paused.",
+    zh: "仅当前打开文件：只翻译还没有译文或翻译失败的段落，暂停自动翻译时也会执行。",
+  },
   "toolbar.continueSwappedHint": {
     en: "Paragraphs on the left still in {own} are translated into {edit} and put in their place, and paragraphs without a translation are translated.",
     zh: "左侧仍是{own}的段落译成{edit}后替换到原处，没有译文的段落也会翻译。",
+  },
+  "toolbar.continueSwappedThisFileHint": {
+    en: "Current open file only: paragraphs on the left still in {own} are translated into {edit} and put in their place, and untranslated ones are translated.",
+    zh: "仅当前打开文件：左侧仍是{own}的段落译成{edit}后替换到原处，没有译文的段落也会翻译。",
   },
   "toolbar.retarget": { en: "Read the document as {lang}, translate into {other}", zh: "把原文当作{lang}，翻译成{other}" },
   "toolbar.retargetHint": {
@@ -1096,6 +1185,13 @@ export const messages = {
   "status.pending": { en: "{n} pending", zh: "待翻译 {n}" },
   "status.failed": { en: "{n} failed", zh: "失败 {n}" },
   "status.skipped": { en: "{n} skipped", zh: "跳过 {n}" },
+  "status.projectRunning": { en: "Paper {files}/{totalFiles} · {done}/{total}", zh: "整篇 {files}/{totalFiles} · {done}/{total}" },
+  "status.projectPaused": { en: "Paper paused {files}/{totalFiles}", zh: "整篇已暂停 {files}/{totalFiles}" },
+  "status.projectFailed": { en: "{n} failed", zh: "{n} 段失败" },
+  "status.projectFailedTitle": {
+    en: "Click to open {file} and inspect failed paragraphs:\n{details}",
+    zh: "点击打开 {file} 查看失败段落：\n{details}",
+  },
   "status.usage": { en: "Session usage", zh: "本次会话的用量" },
   "status.requests": { en: "req", zh: "次请求" },
   "status.in": { en: "in", zh: "输入" },

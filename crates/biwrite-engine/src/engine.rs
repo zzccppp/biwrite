@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use biwrite_core::glossary::Glossary;
 use biwrite_core::lang::{moved_into, plainly_written_in};
-use biwrite_core::{ComposeError, ContentHash, Direction, GlossaryEntry, Mode, SegmentId};
+use biwrite_core::{
+    ComposeError, ContentHash, Direction, GlossaryEntry, Mode, PreambleIndex, SegmentId,
+};
 use tokio::runtime::Handle;
 
 use crate::cache::TranslationCache;
@@ -386,7 +388,9 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
+        let preamble = st.preamble.clone();
         st.doc = biwrite_core::DocumentModel::new(st.doc.next_id());
+        st.doc.set_preamble(preamble);
         st.doc.apply(text, mode);
         self.inner.reconcile(&mut st, &HashSet::new());
         self.inner.pump(&mut st);
@@ -433,7 +437,9 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
+        let preamble = st.preamble.clone();
         st.doc = biwrite_core::DocumentModel::new(st.doc.next_id());
+        st.doc.set_preamble(preamble);
         st.doc.apply(text, mode);
         let segments: Vec<(SegmentId, biwrite_core::ContentHash)> =
             st.doc.segments().iter().map(|s| (s.id, s.hash)).collect();
@@ -921,6 +927,48 @@ impl Engine {
 
     pub fn set_doc_note(&self, note: Option<String>) {
         self.inner.lock().settings.doc_note = note.filter(|n| !n.trim().is_empty());
+    }
+
+    /// Current document note configured on this engine.
+    pub fn doc_note(&self) -> Option<String> {
+        self.inner.lock().settings.doc_note.clone()
+    }
+
+    /// Attach (or clear) the merged project LaTeX [`PreambleIndex`].
+    /// Re-segments and reconciles the open document only if it is in LaTeX
+    /// mode and the segmentation actually changes.
+    pub fn set_preamble(&self, preamble: Option<PreambleIndex>) {
+        let mut st = self.inner.lock();
+        if st.preamble == preamble {
+            return;
+        }
+        st.preamble = preamble.clone();
+        st.doc.set_preamble(preamble);
+        if st.doc.mode() == Mode::Latex && !st.doc.text().is_empty() {
+            let text = st.doc.text().to_owned();
+            let report = st.doc.apply(text, Mode::Latex);
+            if !report.removed.is_empty()
+                || !report.added.is_empty()
+                || !report.changed.is_empty()
+            {
+                for id in &report.removed {
+                    st.cancel(*id);
+                    st.meta.remove(id);
+                    st.held.remove(id);
+                }
+                self.inner.reconcile(&mut st, &HashSet::new());
+                self.inner.pump(&mut st);
+                st.revision += 1;
+                self.emit_touched(st);
+                return;
+            }
+        }
+        self.inner.release(st);
+    }
+
+    /// The currently attached project LaTeX [`PreambleIndex`], if any.
+    pub fn preamble(&self) -> Option<PreambleIndex> {
+        self.inner.lock().preamble.clone()
     }
 
     /// Replace the glossary. Paragraphs whose relevant entries changed are

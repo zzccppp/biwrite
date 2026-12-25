@@ -1,6 +1,7 @@
 <script lang="ts">
   import { count, t } from "../i18n.svelte";
   import type { Session } from "../session.svelte";
+  import type { ProjectTranslateView } from "../types";
   import type { WordCount } from "../wordCount";
 
   interface Props {
@@ -12,6 +13,9 @@
     /** Squeezes running in the background ("Squeezing 1/6"), and the
      * providers they squeeze. */
     squeezing: { text: string; title: string } | null;
+    /** Active whole-paper translation state for the current project. */
+    projectTranslate?: ProjectTranslateView | null;
+    onopenprojectfile?: (file: string) => void;
     /** Active provider, e.g. "DeepSeek · deepseek-chat". */
     provider: string;
     /** A newer release, found at startup. */
@@ -20,7 +24,18 @@
     ondismisserror: () => void;
   }
 
-  let { session, wordCount, selectionCount, squeezing, provider, update, onupdate, ondismisserror }: Props = $props();
+  let {
+    session,
+    wordCount,
+    selectionCount,
+    squeezing,
+    projectTranslate = null,
+    onopenprojectfile,
+    provider,
+    update,
+    onupdate,
+    ondismisserror,
+  }: Props = $props();
 
   let wcOpen = $state(false);
   let wcHost = $state<HTMLElement>();
@@ -68,6 +83,58 @@
         : t("status.wc.note.plain"),
   );
   const wcRawLabel = $derived(session.mode === "plain" ? t("status.wc.rawCharsPlain") : t("status.wc.rawChars"));
+
+  const ptActive = $derived(
+    projectTranslate && (projectTranslate.status === "running" || projectTranslate.status === "paused")
+      ? projectTranslate
+      : null,
+  );
+  const ptFailed = $derived(
+    projectTranslate &&
+      (projectTranslate.status === "running" ||
+        projectTranslate.status === "paused" ||
+        projectTranslate.status === "done") &&
+      projectTranslate.failedFiles.length > 0
+      ? projectTranslate
+      : null,
+  );
+  const ptActiveTitle = $derived.by(() => {
+    if (!ptActive) return "";
+    if (ptActive.status === "paused") {
+      return t("paper.pausedTitle", {
+        files: ptActive.completedFiles,
+        totalFiles: ptActive.totalFiles,
+        done: ptActive.completedSegments,
+        total: ptActive.totalSegments,
+      });
+    }
+    return ptActive.currentFile
+      ? t("paper.translatingTitle", {
+          files: ptActive.completedFiles,
+          totalFiles: ptActive.totalFiles,
+          done: ptActive.completedSegments,
+          total: ptActive.totalSegments,
+          file: ptActive.currentFile,
+        })
+      : t("paper.translatingTitleNoFile", {
+          files: ptActive.completedFiles,
+          totalFiles: ptActive.totalFiles,
+          done: ptActive.completedSegments,
+          total: ptActive.totalSegments,
+        });
+  });
+  const ptFailedCount = $derived(
+    ptFailed
+      ? ptFailed.failedSegments > 0
+        ? ptFailed.failedSegments
+        : ptFailed.failedFiles.reduce((sum, f) => sum + f.failed, 0)
+      : 0,
+  );
+  const ptFailedTitle = $derived.by(() => {
+    if (!ptFailed || ptFailed.failedFiles.length === 0) return "";
+    const details = ptFailed.failedFiles.map((f) => `${f.file} (${f.failed}): ${f.error}`).join("\n");
+    return t("status.projectFailedTitle", { file: ptFailed.failedFiles[0].file, details });
+  });
 </script>
 
 <footer class="status">
@@ -165,6 +232,31 @@
       <button class="update" onclick={onupdate}>{t("updates.available", { version: update })}</button>
       <span class="dot">·</span>
     {/if}
+    {#if ptActive}
+      <span class="pt-status" class:paused={ptActive.status === "paused"} title={ptActiveTitle}>
+        {#if ptActive.status === "paused"}
+          {t("status.projectPaused", { files: ptActive.completedFiles, totalFiles: ptActive.totalFiles })}
+        {:else}
+          {t("status.projectRunning", {
+            files: ptActive.completedFiles,
+            totalFiles: ptActive.totalFiles,
+            done: ptActive.completedSegments,
+            total: ptActive.totalSegments,
+          })}
+        {/if}
+      </span>
+      <span class="dot">·</span>
+    {/if}
+    {#if ptFailed}
+      <button
+        class="pt-err"
+        onclick={() => onopenprojectfile?.(ptFailed.failedFiles[0].file)}
+        title={ptFailedTitle}
+      >
+        {t("status.projectFailed", { n: ptFailedCount })}
+      </button>
+      <span class="dot">·</span>
+    {/if}
     {#if squeezing}<span class="squeezing" title={squeezing.title}>{squeezing.text}</span><span class="dot">·</span>{/if}
     {#if provider}<span class="provider">{provider}</span><span class="dot">·</span>{/if}
     <span>{compact(session.usage.requests)} <span class="smallcaps">{t("status.requests")}</span></span>
@@ -225,6 +317,27 @@
   .squeezing {
     color: var(--accent);
     white-space: nowrap;
+  }
+  .pt-status {
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .pt-status.paused {
+    color: var(--seal);
+  }
+  .pt-err {
+    border: 0;
+    border-radius: 3px;
+    background: var(--seal-wash);
+    padding: 0 5px;
+    font: inherit;
+    font-size: 11.5px;
+    color: var(--error);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pt-err:hover {
+    text-decoration: underline;
   }
   .provider {
     color: var(--ink-2);

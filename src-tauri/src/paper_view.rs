@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use biwrite_core::pair::{align, units};
+use biwrite_core::segment::segment_with;
 use biwrite_core::utf16::byte_to_utf16;
-use biwrite_core::{Direction, Mode};
+use biwrite_core::{Direction, LatexEngine, Mode, PreambleIndex};
 use biwrite_latex as latex;
 use serde::Serialize;
 
@@ -74,6 +75,7 @@ struct Walk<'a> {
     editor: &'a str,
     /// The language the pane shows is Chinese.
     zh: bool,
+    preamble: PreambleIndex,
     seen: HashSet<PathBuf>,
     budget: usize,
 }
@@ -142,10 +144,54 @@ impl Walk<'_> {
 
     /// The paragraphs of `text` (of `file`) with their translations.
     fn blocks(&self, file: &Path, text: &str) -> Vec<(usize, PaperBlock)> {
-        let list = units(text, Mode::Latex);
         let chinese = crate::pairing::is_chinese(text);
+        if chinese != self.zh {
+            // Its own file in that language, paragraph for paragraph.
+            let paired = crate::pairing::mirror_path(self.state, file)
+                .and_then(|m| std::fs::read(m).ok())
+                .and_then(|b| biwrite_core::TextFile::decode(b).ok())
+                .map(|f| f.text().to_owned())
+                .filter(|t| crate::pairing::is_chinese(t) == self.zh);
+            if let Some(other) = paired {
+                let list = units(text, Mode::Latex);
+                let theirs = units(&other, Mode::Latex);
+                let translations: HashMap<usize, String> = align(text, &other, Mode::Latex)
+                    .pairs
+                    .into_iter()
+                    .filter_map(|(i, j)| {
+                        let unit = theirs.get(j)?;
+                        Some((
+                            list.get(i)?.segment,
+                            other[unit.content.clone()].to_owned(),
+                        ))
+                    })
+                    .collect();
+                return list
+                    .iter()
+                    .map(|u| {
+                        let source = text[u.content.clone()].to_owned();
+                        let translation = translations.get(&u.segment).cloned();
+                        let r = byte_to_utf16(text, [u.content.start, u.content.end]);
+                        (
+                            u.range.start,
+                            PaperBlock {
+                                from: r[0],
+                                to: r[1],
+                                heading: matches!(
+                                    u.kind,
+                                    biwrite_core::SegmentKind::Heading { .. }
+                                ),
+                                source,
+                                translation,
+                            },
+                        )
+                    })
+                    .collect();
+            }
+        }
+
+        let segs = segment_with(text, Mode::Latex, LatexEngine::Cst, Some(&self.preamble));
         let translations: HashMap<usize, String> = if chinese == self.zh {
-            // Already in the pane's language.
             HashMap::new()
         } else {
             let toward = if self.zh {
@@ -153,45 +199,27 @@ impl Walk<'_> {
             } else {
                 Direction::ZhEn
             };
-            // Its own file in that language, paragraph for paragraph.
-            let paired = crate::pairing::mirror_path(self.state, file)
-                .and_then(|m| std::fs::read(m).ok())
-                .and_then(|b| biwrite_core::TextFile::decode(b).ok())
-                .map(|f| f.text().to_owned())
-                .filter(|t| crate::pairing::is_chinese(t) == self.zh);
-            match paired {
-                Some(other) => {
-                    let theirs = units(&other, Mode::Latex);
-                    align(text, &other, Mode::Latex)
-                        .pairs
-                        .into_iter()
-                        .filter_map(|(i, j)| {
-                            let unit = theirs.get(j)?;
-                            Some((list.get(i)?.segment, other[unit.content.clone()].to_owned()))
-                        })
-                        .collect()
-                }
-                None => self
-                    .state
-                    .engine
-                    .cached_translations(text, Mode::Latex, toward),
-            }
+            self.state
+                .engine
+                .cached_translations(text, Mode::Latex, toward)
         };
-        list.iter()
-            .map(|u| {
-                let source = text[u.content.clone()].to_owned();
+        segs.into_iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind.is_translatable() && !s.content(text).trim().is_empty())
+            .map(|(i, s)| {
+                let source = s.content(text).to_owned();
                 let translation = if chinese == self.zh {
                     Some(source.clone())
                 } else {
-                    translations.get(&u.segment).cloned()
+                    translations.get(&i).cloned()
                 };
-                let r = byte_to_utf16(text, [u.content.start, u.content.end]);
+                let r = byte_to_utf16(text, [s.content.start, s.content.end]);
                 (
-                    u.range.start,
+                    s.range.start,
                     PaperBlock {
                         from: r[0],
                         to: r[1],
-                        heading: matches!(u.kind, biwrite_core::SegmentKind::Heading { .. }),
+                        heading: matches!(s.kind, biwrite_core::SegmentKind::Heading { .. }),
                         source,
                         translation,
                     },
@@ -277,6 +305,8 @@ pub(crate) fn paper_view(state: &Document, text: &str) -> Option<PaperView> {
         return None;
     }
     let p = project(state).ok()?;
+    let preamble = crate::project_translate::project_preamble(&p.dir, &p.root, &p.root_text);
+    state.engine.set_preamble(Some(preamble.clone()));
     let zh = state.engine.direction() == Direction::EnZh;
     let mut walk = Walk {
         state,
@@ -284,6 +314,7 @@ pub(crate) fn paper_view(state: &Document, text: &str) -> Option<PaperView> {
         open: canonical(&p.path),
         editor: text,
         zh,
+        preamble,
         seen: HashSet::new(),
         budget: BUDGET,
     };

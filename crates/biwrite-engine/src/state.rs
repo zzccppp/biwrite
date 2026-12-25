@@ -9,7 +9,9 @@ use biwrite_core::compose::fit;
 use biwrite_core::glossary::{self, Glossary};
 use biwrite_core::lang::moved_into;
 use biwrite_core::utf16::byte_to_utf16;
-use biwrite_core::{ContentHash, Direction, DocumentModel, Protector, Replacement, SegmentId};
+use biwrite_core::{
+    ContentHash, Direction, DocumentModel, PreambleIndex, Protector, Replacement, SegmentId,
+};
 use tokio::task::AbortHandle;
 
 use crate::cache::CacheKey;
@@ -194,6 +196,7 @@ pub(crate) struct BatchLink {
 
 pub(crate) struct State {
     pub doc: DocumentModel,
+    pub preamble: Option<PreambleIndex>,
     pub direction: Direction,
     /// Fallback for swap seeds by content (when a segment lost its ID, e.g.
     /// cut and pasted back): hash → original, `None` if several different
@@ -236,6 +239,7 @@ impl State {
     pub fn new(translator: Arc<dyn Translator>, settings: EngineSettings) -> Self {
         Self {
             doc: DocumentModel::new(1),
+            preamble: None,
             direction: Direction::default(),
             seeds: HashMap::new(),
             meta: HashMap::new(),
@@ -291,7 +295,11 @@ impl State {
         if self.glossary.is_empty() {
             return 0;
         }
-        let masked = Protector::new(self.doc.mode()).mask(content);
+        let mut protector = Protector::new(self.doc.mode());
+        if let Some(preamble) = &self.preamble {
+            protector = protector.with_preamble(preamble.clone());
+        }
+        let masked = protector.mask(content);
         glossary::fingerprint(&self.glossary.relevant(&masked, direction))
     }
 

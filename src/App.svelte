@@ -77,6 +77,7 @@
     PdfMenu,
     PdfPick,
     ProjectCopy,
+    ProjectTranslateView,
     SavedView,
     SentenceMark,
     SentencePick,
@@ -250,6 +251,7 @@
    * files (the author's choice, remembered), and that paper as last read. */
   let wholePaper = $state(loadWholePaper());
   let paper = $state<PaperView | null>(null);
+  let projectTranslate = $state<ProjectTranslateView | null>(null);
   let showTemplates = $state(false);
   let pdfMenu = $state<PdfMenu | null>(null);
   let pdfMarks = $state<{ lang: PdfLang; boxes: PdfBox[]; tick: number }>({ lang: "en", boxes: [], tick: 0 });
@@ -258,6 +260,11 @@
   const isLatex = $derived(session.mode === "latex");
   const showPdf = $derived(isLatex && rightTab === "pdf");
   const severalFiles = $derived(isLatex && (latex.project?.files.length ?? 0) > 1);
+  const activeProjectTranslate = $derived(
+    isLatex && projectTranslate && latex.project && projectTranslate.projectDir === latex.project.folder
+      ? projectTranslate
+      : null,
+  );
   const compilable = $derived(!!session.path && session.path.toLowerCase().endsWith(".tex"));
 
   const selectionCount = $derived.by(() => {
@@ -300,7 +307,7 @@
   let saving = $state(false);
   let compiling = false;
   let opening = false;
-  let swapping = false;
+  let swapping = $state(false);
   let exporting = false;
   /** Fills for paragraphs not known here yet (they came during a swap). */
   let pendingFills: Fill[] = [];
@@ -454,6 +461,174 @@
     void session.direction;
     refreshPaper();
   });
+
+  // ── Whole-paper background translation ───────────────────────────
+
+  let projectTranslateEventSeq = 0;
+  let startingProjectTranslate = false;
+  let startedAndNotifiedDone = false;
+  let lastPaperRefreshAt = 0;
+  let paperThrottleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function scheduleWholePaperRefresh(immediate = false): void {
+    if (!wholePaper || !severalFiles) return;
+    const now = Date.now();
+    const elapsed = now - lastPaperRefreshAt;
+    if (immediate || elapsed >= 1200) {
+      clearTimeout(paperThrottleTimer);
+      paperThrottleTimer = undefined;
+      lastPaperRefreshAt = now;
+      refreshPaper();
+    } else if (!paperThrottleTimer) {
+      paperThrottleTimer = setTimeout(() => {
+        paperThrottleTimer = undefined;
+        lastPaperRefreshAt = Date.now();
+        refreshPaper();
+      }, 1200 - elapsed);
+    }
+  }
+
+  async function refreshProjectTranslateStatus(): Promise<void> {
+    const folder = latex.project?.folder;
+    if (!folder) {
+      projectTranslate = null;
+      return;
+    }
+    try {
+      const view = await latexIpc.projectTranslateStatus();
+      if (latex.project?.folder !== folder) return;
+      projectTranslate = view && view.projectDir === folder ? view : null;
+    } catch {
+      if (latex.project?.folder === folder) projectTranslate = null;
+    }
+  }
+
+  function onProjectTranslate(view: ProjectTranslateView): void {
+    if (!latex.project || view.projectDir !== latex.project.folder) return;
+    const prev = projectTranslate && projectTranslate.projectDir === view.projectDir ? projectTranslate : null;
+    const wasActive = prev?.status === "running" || prev?.status === "paused";
+    const fileCountChanged = prev !== null && prev.completedFiles !== view.completedFiles;
+    projectTranslateEventSeq++;
+    projectTranslate = view;
+
+    if (wholePaper && severalFiles) {
+      if (view.status === "done" || view.status === "stopped" || fileCountChanged) {
+        scheduleWholePaperRefresh(true);
+      } else if (view.status === "running") {
+        scheduleWholePaperRefresh(false);
+      }
+    }
+
+    if (wasActive && view.status === "done") {
+      startedAndNotifiedDone = true;
+      const targetPdf: PdfLang = view.direction === "en-zh" ? "zh" : "en";
+      latex.markStale(targetPdf);
+      session.flash(
+        view.failedSegments === 0
+          ? t("projectTranslate.done", { files: view.totalFiles, segments: view.completedSegments })
+          : t("projectTranslate.doneFailed", {
+              done: view.completedSegments,
+              total: view.totalSegments,
+              failed: view.failedSegments,
+            }),
+      );
+    } else if (wasActive && view.status === "stopped") {
+      session.flash(t("projectTranslate.stopped"));
+    }
+  }
+
+  async function startProjectTranslate(): Promise<void> {
+    if (!editor || !severalFiles || !settings || swapping || startingProjectTranslate) return;
+    startingProjectTranslate = true;
+    startedAndNotifiedDone = false;
+    const wasPaused = activeProjectTranslate?.status === "paused";
+    const seqBefore = projectTranslateEventSeq;
+    try {
+      const view = await latexIpc.projectTranslateStart();
+      if (!latex.project || view.projectDir !== latex.project.folder) return;
+      const noEventsYet = projectTranslateEventSeq === seqBefore;
+      if (noEventsYet) projectTranslate = view;
+      const latest = noEventsYet ? view : (activeProjectTranslate ?? view);
+
+      if (latest.status === "paused" && !session.autoTranslate) {
+        session.autoTranslate = true;
+        await ipc.setAutoTranslate(true);
+      } else if (latest.status === "running" && !session.autoTranslate) {
+        session.autoTranslate = true;
+      }
+
+      if (latest.status === "done") {
+        if (!startedAndNotifiedDone) {
+          const targetPdf: PdfLang = latest.direction === "en-zh" ? "zh" : "en";
+          latex.markStale(targetPdf);
+          session.flash(
+            latest.failedSegments === 0
+              ? t("projectTranslate.done", { files: latest.totalFiles, segments: latest.completedSegments })
+              : t("projectTranslate.doneFailed", {
+                  done: latest.completedSegments,
+                  total: latest.totalSegments,
+                  failed: latest.failedSegments,
+                }),
+          );
+          if (wholePaper && severalFiles) scheduleWholePaperRefresh(true);
+        }
+      } else if (latest.status === "running" || latest.status === "paused") {
+        session.flash(
+          wasPaused
+            ? t("projectTranslate.resumed", { files: latest.completedFiles, totalFiles: latest.totalFiles })
+            : t(session.swapped ? "projectTranslate.startedSwapped" : "projectTranslate.started", {
+                files: latest.totalFiles,
+              }),
+        );
+        if (wholePaper && severalFiles) scheduleWholePaperRefresh(true);
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      startingProjectTranslate = false;
+    }
+  }
+
+  async function stopProjectTranslate(): Promise<void> {
+    const wasActive = activeProjectTranslate?.status === "running" || activeProjectTranslate?.status === "paused";
+    const seqBefore = projectTranslateEventSeq;
+    try {
+      const view = await latexIpc.projectTranslateStop();
+      if (projectTranslateEventSeq === seqBefore) {
+        projectTranslate = view && latex.project && view.projectDir === latex.project.folder ? view : null;
+        if (wasActive && view?.status === "stopped") {
+          session.flash(t("projectTranslate.stopped"));
+        }
+      }
+    } catch (err) {
+      fail(err);
+    }
+  }
+
+  function projectTranslateTooltip(pt: ProjectTranslateView): string {
+    if (pt.status === "paused") {
+      return t("paper.pausedTitle", {
+        files: pt.completedFiles,
+        totalFiles: pt.totalFiles,
+        done: pt.completedSegments,
+        total: pt.totalSegments,
+      });
+    }
+    return pt.currentFile
+      ? t("paper.translatingTitle", {
+          files: pt.completedFiles,
+          totalFiles: pt.totalFiles,
+          done: pt.completedSegments,
+          total: pt.totalSegments,
+          file: pt.currentFile,
+        })
+      : t("paper.translatingTitleNoFile", {
+          files: pt.completedFiles,
+          totalFiles: pt.totalFiles,
+          done: pt.completedSegments,
+          total: pt.totalSegments,
+        });
+  }
 
   /** A paragraph of another file in the whole-paper view: that file opens
    * with the paragraph selected. */
@@ -677,6 +852,7 @@
     editor.focus();
     void refreshSettings(); // the document note follows the file
     void latex.loadProject().then(() => {
+      void refreshProjectTranslateStatus();
       if (showPdf && compilable && latex.ready) void compile();
     });
   }
@@ -842,7 +1018,10 @@
       if (saved.path.toLowerCase().endsWith(".tex")) {
         // Saved elsewhere, the PDFs on show belong to the old file.
         const moved = !wasUntitled && saved.path !== oldPath;
-        if (wasUntitled || moved) await latex.loadProject(moved);
+        if (wasUntitled || moved) {
+          await latex.loadProject(moved);
+          void refreshProjectTranslateStatus();
+        }
         if (settings?.latex.compileOnSave && latex.ready && !compiling) void compile(latex.lang);
         else if (moved && showPdf) ensurePdf(latex.lang);
       }
@@ -2574,6 +2753,7 @@
           },
           onFills: (fills) => applyFills(fills),
           onSqueeze: (event) => onSqueeze(event),
+          onProjectTranslate: (view) => onProjectTranslate(view),
           onSettings: () => void refreshSettings(),
           onOpened: (view) => loadView(view),
         });
@@ -2597,6 +2777,8 @@
       unlisten?.();
       clearTimeout(timer);
       clearTimeout(wordCountTimer);
+      clearTimeout(paperTimer);
+      clearTimeout(paperThrottleTimer);
       scroller.removeEventListener("scroll", onEditorScroll);
       resized.disconnect();
       editor?.destroy();
@@ -2613,6 +2795,9 @@
     {session}
     {theme}
     project={latex.project}
+    projectTranslate={activeProjectTranslate}
+    onprojecttranslate={() => void startProjectTranslate()}
+    onstopprojecttranslate={() => void stopProjectTranslate()}
     onimportmirror={importMirror}
     onclosemirror={closeMirror}
     swapWaiting={swapWhenReady}
@@ -2683,13 +2868,53 @@
             >{t("pane.pdf")}{#if latex.building.en || latex.building.zh}<span class="busy" aria-hidden="true"></span>{/if}</button
           >
           {#if severalFiles && !showPdf}
-            <div class="scope" role="radiogroup" aria-label={t("pane.scope")}>
-              <button class="smallcaps" class:on={!wholePaper} role="radio" aria-checked={!wholePaper} onclick={() => setWholePaper(false)}
-                >{t("pane.thisFile")}</button
-              >
-              <button class="smallcaps" class:on={wholePaper} role="radio" aria-checked={wholePaper} onclick={() => setWholePaper(true)}
-                >{t("pane.wholePaper")}</button
-              >
+            <div class="scope-group">
+              <div class="scope" role="radiogroup" aria-label={t("pane.scope")}>
+                <button class="smallcaps" class:on={!wholePaper} role="radio" aria-checked={!wholePaper} onclick={() => setWholePaper(false)}
+                  >{t("pane.thisFile")}</button
+                >
+                <button class="smallcaps" class:on={wholePaper} role="radio" aria-checked={wholePaper} onclick={() => setWholePaper(true)}
+                  >{t("pane.wholePaper")}</button
+                >
+              </div>
+              {#if activeProjectTranslate && (activeProjectTranslate.status === "running" || activeProjectTranslate.status === "paused")}
+                {@const pt = activeProjectTranslate}
+                {@const progressLabel =
+                  pt.totalSegments > 0
+                    ? `${pt.completedFiles}/${pt.totalFiles} · ${pt.completedSegments}/${pt.totalSegments}`
+                    : `${pt.completedFiles}/${pt.totalFiles}`}
+                <span class="pt-pill" class:paused={pt.status === "paused"} title={projectTranslateTooltip(pt)}>
+                  {#if pt.status === "running"}
+                    <span class="pt-spin" aria-hidden="true"></span>
+                    <span class="pt-count">{progressLabel}</span>
+                  {:else}
+                    <button
+                      class="pt-resume"
+                      onclick={() => void startProjectTranslate()}
+                      disabled={!settings || swapping}
+                      title={projectTranslateTooltip(pt)}
+                    >
+                      <span class="pt-dot" aria-hidden="true"></span>
+                      <span class="pt-count">{progressLabel}</span>
+                    </button>
+                  {/if}
+                  <button
+                    class="pt-stop"
+                    onclick={() => void stopProjectTranslate()}
+                    aria-label={t("paper.stopTranslate")}
+                    title={t("paper.stopTranslate")}
+                  >✕</button>
+                </span>
+              {:else}
+                <button
+                  class="pt-btn smallcaps"
+                  onclick={() => void startProjectTranslate()}
+                  disabled={!settings || swapping}
+                  title={t("paper.translateAllTitle", { n: latex.project?.files.length ?? 0 })}
+                >
+                  {t("paper.translateAll")}
+                </button>
+              {/if}
             </div>
           {/if}
         </div>
@@ -2738,6 +2963,7 @@
             onexporttex={() => exportTranslatedTex(false)}
             onexportproject={() => exportTranslatedTex(true)}
             ondiagnosemirror={() => void diagnoseMirrorPdf()}
+            projectTranslate={activeProjectTranslate}
             onclosemenu={() => (pdfMenu = null)}
           />
         </div>
@@ -2840,6 +3066,8 @@
     {wordCount}
     {selectionCount}
     squeezing={squeezeLabel}
+    projectTranslate={activeProjectTranslate}
+    onopenprojectfile={(file) => void openProjectFile(file)}
     provider={settings?.activeLabel ?? ""}
     update={updateAvailable}
     onupdate={() => openSettings("updates")}
@@ -3106,12 +3334,19 @@
     border-color: var(--rule);
     color: var(--ink);
   }
+  .scope-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 4px auto;
+    min-width: 0;
+  }
   .scope {
     display: inline-flex;
-    margin: 0 0 4px auto;
     border: 1px solid var(--rule);
     border-radius: 5px;
     overflow: hidden;
+    flex: none;
   }
   .scope button {
     border: 0;
@@ -3124,6 +3359,100 @@
   .scope button.on {
     background: var(--paper-2);
     color: var(--ink);
+  }
+  .pt-btn {
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    background: transparent;
+    padding: 1px 9px 2px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+    transition:
+      background-color 120ms var(--ease),
+      border-color 120ms var(--ease),
+      color 120ms var(--ease);
+  }
+  .pt-btn:hover:not(:disabled) {
+    background: var(--accent-wash);
+    border-color: var(--accent-soft);
+    color: var(--accent);
+  }
+  .pt-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .pt-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 4px 2px 8px;
+    border: 1px solid var(--accent-soft);
+    border-radius: 5px;
+    background: var(--accent-wash);
+    color: var(--accent);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: none;
+  }
+  .pt-pill.paused {
+    border-color: var(--seal);
+    background: var(--seal-wash);
+    color: var(--seal);
+  }
+  .pt-resume {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .pt-resume:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+  .pt-resume:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .pt-spin {
+    width: 9px;
+    height: 9px;
+    border: 1.5px solid var(--accent-soft);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 800ms linear infinite;
+    flex: none;
+  }
+  .pt-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--seal);
+    flex: none;
+  }
+  .pt-count {
+    line-height: 1.3;
+  }
+  .pt-stop {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 3px;
+    border-radius: 3px;
+  }
+  .pt-stop:hover {
+    color: var(--error);
+    background: var(--paper);
   }
   .tab .busy {
     width: 8px;

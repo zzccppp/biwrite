@@ -247,7 +247,9 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
+        let preamble = st.preamble.clone();
         st.doc = DocumentModel::new(st.doc.next_id());
+        st.doc.set_preamble(preamble);
         st.doc.apply(composed.text.clone(), mode);
         st.direction = st.direction.flipped();
         install_seeds(&mut st, composed.pairs, &kept, &standin);
@@ -316,7 +318,11 @@ impl Engine {
     /// cache, as [`Self::compose_mirror`] composes the open document: a
     /// paragraph without one keeps its source. Sends no request.
     pub fn compose_cached(&self, text: &str, mode: Mode, direction: Direction) -> Mirror {
+        let preamble = (mode == Mode::Latex)
+            .then(|| self.inner.lock().preamble.clone())
+            .flatten();
         let mut doc = DocumentModel::new(1);
+        doc.set_preamble(preamble);
         doc.apply(text.to_owned(), mode);
         let found: HashMap<SegmentId, Insert> = {
             let st = self.inner.lock();
@@ -343,7 +349,11 @@ impl Engine {
         mode: Mode,
         direction: Direction,
     ) -> MappedMirror {
+        let preamble = (mode == Mode::Latex)
+            .then(|| self.inner.lock().preamble.clone())
+            .flatten();
         let mut doc = DocumentModel::new(1);
+        doc.set_preamble(preamble);
         doc.apply(text.to_owned(), mode);
         let found: HashMap<SegmentId, Insert> = {
             let st = self.inner.lock();
@@ -370,7 +380,11 @@ impl Engine {
         mode: Mode,
         direction: Direction,
     ) -> HashMap<usize, String> {
+        let preamble = (mode == Mode::Latex)
+            .then(|| self.inner.lock().preamble.clone())
+            .flatten();
         let mut doc = DocumentModel::new(1);
+        doc.set_preamble(preamble);
         doc.apply(text.to_owned(), mode);
         let st = self.inner.lock();
         doc.segments()

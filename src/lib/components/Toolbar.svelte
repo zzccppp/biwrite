@@ -2,13 +2,17 @@
   import type { Session } from "../session.svelte";
   import type { ThemePref } from "../theme";
   import { type MessageKey, t } from "../i18n.svelte";
-  import { MODE_LABELS, type Mode, type ProjectView } from "../types";
+  import { MODE_LABELS, type Mode, type ProjectTranslateView, type ProjectView } from "../types";
 
   interface Props {
     session: Session;
     theme: ThemePref;
     /** The open document's LaTeX project (for switching files). */
     project: ProjectView | null;
+    /** Whole-paper background translation status for this project. */
+    projectTranslate: ProjectTranslateView | null;
+    onprojecttranslate: () => void;
+    onstopprojecttranslate: () => void;
     onnew: () => void;
     onfile: (file: string) => void;
     /** Open the user guide. */
@@ -55,6 +59,9 @@
     session,
     theme,
     project,
+    projectTranslate,
+    onprojecttranslate,
+    onstopprojecttranslate,
     onnew,
     onfile,
     onhelp,
@@ -91,6 +98,25 @@
   /** The file's own language and the other one, as words of the interface. */
   const own = $derived(session.home === "zh-en" ? t("lang.chinese") : t("lang.english"));
   const other = $derived(session.home === "zh-en" ? t("lang.english") : t("lang.chinese"));
+  const severalFiles = $derived(!!project && project.files.length > 1);
+
+  function projectTranslateProgress(pt: ProjectTranslateView): string {
+    if (pt.currentFile) {
+      return t("toolbar.projectTranslateProgressFile", {
+        files: pt.completedFiles,
+        totalFiles: pt.totalFiles,
+        done: pt.completedSegments,
+        total: pt.totalSegments,
+        file: pt.currentFile,
+      });
+    }
+    return t("toolbar.projectTranslateProgress", {
+      files: pt.completedFiles,
+      totalFiles: pt.totalFiles,
+      done: pt.completedSegments,
+      total: pt.totalSegments,
+    });
+  }
 
   let allOpen = $state(false);
   let allMenu = $state<HTMLElement>();
@@ -308,6 +334,7 @@
       <button
         class="tool"
         class:on={allOpen}
+        class:pt-running={projectTranslate?.status === "running"}
         onclick={() => (allOpen = !allOpen)}
         aria-haspopup="menu"
         aria-expanded={allOpen}
@@ -321,6 +348,36 @@
       </button>
       {#if allOpen}
         <div class="menu" role="menu">
+          {#if project && project.files.length > 1}
+            {#if projectTranslate?.status === "running"}
+              <button role="menuitem" class="stop-item" onclick={() => choose(onstopprojecttranslate)}>
+                <span class="item">{t("toolbar.projectTranslateStop")}</span>
+                <span class="hint">{projectTranslateProgress(projectTranslate)}</span>
+              </button>
+            {:else if projectTranslate?.status === "paused"}
+              <button role="menuitem" onclick={() => choose(onprojecttranslate)}>
+                <span class="item">{t("toolbar.projectTranslateResume")}</span>
+                <span class="hint"
+                  >{t("toolbar.projectTranslatePausedHint", {
+                    files: projectTranslate.completedFiles,
+                    totalFiles: projectTranslate.totalFiles,
+                    done: projectTranslate.completedSegments,
+                    total: projectTranslate.totalSegments,
+                  })}</span
+                >
+              </button>
+              <button role="menuitem" class="stop-item" onclick={() => choose(onstopprojecttranslate)}>
+                <span class="item">{t("toolbar.projectTranslateStop")}</span>
+                <span class="hint">{projectTranslateProgress(projectTranslate)}</span>
+              </button>
+            {:else}
+              <button role="menuitem" onclick={() => choose(onprojecttranslate)}>
+                <span class="item">{t("toolbar.projectTranslate")}</span>
+                <span class="hint">{t("toolbar.projectTranslateHint", { n: project.files.length })}</span>
+              </button>
+            {/if}
+            <div class="menu-sep" role="separator"></div>
+          {/if}
           <button role="menuitem" disabled={session.swapped || !!session.pair} onclick={() => choose(onretranslateall)}>
             <span class="item">{t("toolbar.retranslateAll")}</span>
             <span class="hint"
@@ -328,15 +385,15 @@
                 ? t("toolbar.retranslatePairOff")
                 : session.swapped
                   ? t("toolbar.retranslateOff", { own })
-                  : t("toolbar.retranslateAllHint")}</span
+                  : t(severalFiles ? "toolbar.retranslateAllThisFileHint" : "toolbar.retranslateAllHint")}</span
             >
           </button>
           <button role="menuitem" onclick={() => choose(oncontinue)}>
             <span class="item">{t("toolbar.continue")}</span>
             <span class="hint"
               >{session.swapped && !session.pair
-                ? t("toolbar.continueSwappedHint", { own, edit: other })
-                : t("toolbar.continueHint")}</span
+                ? t(severalFiles ? "toolbar.continueSwappedThisFileHint" : "toolbar.continueSwappedHint", { own, edit: other })
+                : t(severalFiles ? "toolbar.continueThisFileHint" : "toolbar.continueHint")}</span
             >
           </button>
           {#if !session.pair}
@@ -630,6 +687,9 @@
     color: var(--accent);
     background: var(--accent-wash);
   }
+  .tool.pt-running {
+    color: var(--accent);
+  }
   .tool .chev {
     width: 11px;
     height: 11px;
@@ -685,6 +745,17 @@
     font-size: 12px;
     line-height: 1.4;
     color: var(--muted);
+  }
+  .menu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--rule);
+  }
+  .menu button.stop-item .item {
+    color: var(--seal);
+  }
+  .menu button.stop-item:hover:not(:disabled) {
+    background: var(--seal-wash);
   }
   .badge.ready {
     background: var(--seal);

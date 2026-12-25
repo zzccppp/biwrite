@@ -1003,6 +1003,28 @@ export interface PaperView {
   inside: { name: string; parts: PaperPart[] }[];
 }
 
+export type ProjectTranslateStatus = "running" | "paused" | "done" | "stopped";
+
+export interface ProjectFailedFile {
+  file: string;
+  failed: number;
+  error: string;
+}
+
+export interface ProjectTranslateView {
+  projectDir: string;
+  direction: Direction;
+  status: ProjectTranslateStatus;
+  totalFiles: number;
+  completedFiles: number;
+  totalSegments: number;
+  completedSegments: number;
+  cachedSegments: number;
+  failedSegments: number;
+  currentFile: string | null;
+  failedFiles: ProjectFailedFile[];
+}
+
 /** A picture the document names that is not on disk, and where the document says it comes from. */
 export interface MissingImage {
   file: string;

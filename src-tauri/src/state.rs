@@ -105,6 +105,8 @@ pub struct AppState {
     pub squeeze: SqueezeState,
     /// The author's own papers and icons for the skill.
     pub materials: crate::materials::Materials,
+    /// Whole-project background LaTeX translation jobs (keyed by project dir).
+    pub project_translate: crate::project_translate::ProjectTranslateManager,
     /// The document of each window, by window label.
     documents: Mutex<HashMap<String, Arc<Document>>>,
     /// The window that had the focus last.
@@ -149,6 +151,7 @@ impl AppState {
             updates: UpdateState::default(),
             squeeze,
             materials: crate::materials::Materials::new(materials),
+            project_translate: crate::project_translate::ProjectTranslateManager::default(),
             documents: Mutex::new(HashMap::new()),
             focused: Mutex::new(None),
             opening: Mutex::new(HashSet::new()),
@@ -334,6 +337,8 @@ pub struct Document {
     pub save_lock: tokio::sync::Mutex<()>,
     /// Set once the user agreed to discard changes while closing/quitting.
     discard_confirmed: AtomicBool,
+    /// Set once [`Self::shut_down`] has run (the window is gone).
+    shut_down: AtomicBool,
     /// Document note for an untitled document (not persisted).
     pub(crate) untitled_note: Mutex<String>,
     pub assist: AssistState,
@@ -364,6 +369,7 @@ impl Document {
             }),
             save_lock: tokio::sync::Mutex::new(()),
             discard_confirmed: AtomicBool::new(false),
+            shut_down: AtomicBool::new(false),
             untitled_note: Mutex::new(String::new()),
             assist: AssistState::default(),
             latex: app.latex_base.for_window(label),
@@ -374,6 +380,16 @@ impl Document {
             .insert(label.to_owned(), Arc::clone(&doc));
         debug_assert!(previous.is_none(), "window {label} had a document");
         Doc(doc)
+    }
+
+    /// The state all windows share.
+    pub(crate) fn app_arc(&self) -> Arc<AppState> {
+        Arc::clone(&self.app)
+    }
+
+    /// Whether [`Self::shut_down`] has been called on this document.
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.shut_down.load(Ordering::SeqCst)
     }
 
     /// The state all windows share.
@@ -443,6 +459,7 @@ impl Document {
     /// Stop the document's work for good, its window gone: translations,
     /// the assistant's jobs and checks, builds.
     pub fn shut_down(&self) {
+        self.shut_down.store(true, Ordering::SeqCst);
         self.engine.stop();
         for (_, job) in self.assist.jobs().drain() {
             job.abort();
@@ -451,6 +468,7 @@ impl Document {
             check.abort();
         }
         self.latex.stop();
+        self.project_translate.cleanup_orphaned(&self.app);
     }
 
     /// Load a file synchronously (startup only, before the UI exists).
