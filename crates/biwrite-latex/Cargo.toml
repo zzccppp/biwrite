@@ -14,6 +14,7 @@ tokio = { workspace = true, features = ["process", "time", "io-util", "rt"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+biwrite-core.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time"] }
 
 [lints]
