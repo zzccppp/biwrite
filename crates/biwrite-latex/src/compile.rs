@@ -329,7 +329,11 @@ impl Build<'_> {
 /// package it loads. Without it the build goes on as before.
 async fn cjk_support(tc: &Toolchain, engine: Engine) -> Option<String> {
     let file = crate::cjk::package_file(engine);
-    has_file(tc, file).await.then(|| crate::cjk::pretex(engine))
+    if !has_file(tc, file).await {
+        return None;
+    }
+    let fandol = engine != Engine::Lualatex || has_file(tc, crate::cjk::LUA_FANDOL).await;
+    (fandol || has_file(tc, crate::cjk::LUA_FONT).await).then(|| crate::cjk::pretex(engine, fandol))
 }
 
 /// Whether `kpsewhich` finds `name` in the TeX distribution. Found files

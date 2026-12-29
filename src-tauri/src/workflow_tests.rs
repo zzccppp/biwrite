@@ -1707,7 +1707,7 @@ async fn workflow_sections_not_open_are_built_in_chinese_from_their_translations
         "{root}"
     );
     assert!(
-        root.contains("\\include{.biwrite/zh/sections/method}"),
+        root.contains("\\clearpage\\input{.biwrite/zh/sections/method}\\clearpage"),
         "{root}"
     );
     assert_eq!(read(&dir.join("main.tex")), PROJECT_ROOT);
@@ -1770,7 +1770,7 @@ async fn workflow_sections_not_open_are_built_in_chinese_from_their_translations
         "{root}"
     );
     assert!(
-        root.contains("\\include{.biwrite/zh/sections/method}"),
+        root.contains("\\clearpage\\input{.biwrite/zh/sections/method}\\clearpage"),
         "{root}"
     );
     assert!(copy("sections/intro.tex").contains(&to_zh("clean tables row by row")));

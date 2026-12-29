@@ -142,8 +142,8 @@ fn sanitize_pdftex_preamble(preamble: &str) -> String {
                 && let Some(assign_len) = int_assignment_len(&code[name_end..])
                 && ends_with_cs(&code[..i], "ifnum").is_none()
             {
-                let wrap_start = ends_with_cs(&code[copied..i], "global")
-                    .map_or(i, |rel| copied + rel);
+                let wrap_start =
+                    ends_with_cs(&code[copied..i], "global").map_or(i, |rel| copied + rel);
                 if !already_ifdefined_guarded(&code[..wrap_start], name) {
                     let val_end = name_end + assign_len;
                     out.push_str(&line[copied..wrap_start]);
@@ -239,7 +239,11 @@ fn already_ifdefined_guarded(prefix: &str, name: &str) -> bool {
 pub fn with_compat_preamble(text: &str, extra_preamble: &str) -> (String, usize, Option<usize>) {
     let extra = extra_preamble.trim();
     if extra.is_empty() {
-        return (text.to_owned(), 0, begin_document(text).map(|at| text[..at].matches('\n').count() + 1));
+        return (
+            text.to_owned(),
+            0,
+            begin_document(text).map(|at| text[..at].matches('\n').count() + 1),
+        );
     }
     let begin_at = begin_document(text);
     let begin_line = begin_at.map(|at| text[..at].matches('\n').count() + 1);
@@ -272,10 +276,21 @@ fn begin_document(text: &str) -> Option<usize> {
 /// The root text with the `\input`, `\include` or `\subfile` of `from`
 /// (a path relative to the root's folder, without `.tex`) pointed at `to`.
 /// `None` when the root does not include `from`.
+///
+/// `\include` writes an `.aux` file named after the part, and TeX since 2025
+/// writes none into a folder with a hidden one in its name (`.biwrite`). A
+/// part there is read with `\input` on pages of its own, which typesets the
+/// same.
 pub fn redirect_include(root: &str, from: &str, to: &str) -> Option<String> {
     const COMMANDS: [&str; 3] = ["\\input{", "\\include{", "\\subfile{"];
     let mut out = String::with_capacity(root.len() + to.len());
     let mut found = false;
+    let hidden = to
+        .split('/')
+        .any(|folder| folder.starts_with('.') && !matches!(folder, "." | ".."));
+    // Left out by an `\includeonly`, it is not read (and writes nothing).
+    let as_input =
+        hidden && includes_only(root).is_none_or(|names| names.iter().any(|n| n == from));
     for line in root.split_inclusive('\n') {
         let code = uncommented(line).len().min(line.len());
         let mut copied = 0;
@@ -292,9 +307,17 @@ pub fn redirect_include(root: &str, from: &str, to: &str) -> Option<String> {
             };
             let name = line[arg..arg + len].trim();
             if name.trim_end_matches(".tex").trim_start_matches("./") == from {
-                out.push_str(&line[copied..arg]);
-                out.push_str(to);
-                copied = arg + len;
+                if as_input && *cmd == "\\include{" {
+                    out.push_str(&line[copied..i]);
+                    out.push_str("\\clearpage\\input{");
+                    out.push_str(to);
+                    out.push_str("}\\clearpage ");
+                    copied = arg + len + 1;
+                } else {
+                    out.push_str(&line[copied..arg]);
+                    out.push_str(to);
+                    copied = arg + len;
+                }
                 found = true;
             }
             i = arg + len;
@@ -303,6 +326,19 @@ pub fn redirect_include(root: &str, from: &str, to: &str) -> Option<String> {
     }
     // An `\includeonly` list names it too, or the copy is left out.
     found.then(|| includeonly_to(&out, from, to))
+}
+
+/// The names in the `\includeonly{…}` of `root`, without `.tex`. `None`
+/// when it has none.
+fn includes_only(root: &str) -> Option<Vec<String>> {
+    const COMMAND: &str = "\\includeonly{";
+    let code = uncommented(root);
+    let list = &code[code.find(COMMAND)? + COMMAND.len()..];
+    let names = list[..list.find('}')?].split(',').map(|name| {
+        let name = name.trim().trim_start_matches("./");
+        name.trim_end_matches(".tex").to_owned()
+    });
+    Some(names.collect())
 }
 
 /// `root` with `from` in its `\includeonly{…}` list read as `to`.
@@ -375,13 +411,35 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("\\include{.biwrite/zh/sections/method}"),
+            out.contains("\n\\clearpage\\input{.biwrite/zh/sections/method}\\clearpage \n"),
             "{out}"
         );
         assert!(
             out.contains("% \\includeonly{sections/method}"),
             "a comment stays: {out}"
         );
+    }
+
+    #[test]
+    fn an_included_part_in_a_hidden_folder_is_input() {
+        let root = "\\include{a}\\include{b} % \\include{a}\n\\end{document}\n";
+        assert_eq!(
+            redirect_include(root, "a", ".biwrite/zh/a").unwrap(),
+            "\\clearpage\\input{.biwrite/zh/a}\\clearpage \\include{b} % \\include{a}\n\\end{document}\n"
+        );
+        assert_eq!(
+            redirect_include(root, "b", "../zh/b").unwrap(),
+            "\\include{a}\\include{../zh/b} % \\include{a}\n\\end{document}\n"
+        );
+        // Not among the parts to typeset.
+        let some = format!("\\includeonly{{\n  b, ./c.tex}}\n{root}");
+        let out = redirect_include(&some, "a", ".biwrite/zh/a").unwrap();
+        assert!(
+            out.contains("\n\\include{.biwrite/zh/a}\\include{b}"),
+            "{out}"
+        );
+        let out = redirect_include(&some, "b", ".biwrite/zh/b").unwrap();
+        assert!(out.contains("\\input{.biwrite/zh/b}"), "{out}");
     }
 
     #[test]
@@ -458,10 +516,7 @@ mod tests {
             ls[4],
             "\\ifdefined\\pdfobjcompresslevel\\pdfobjcompresslevel=2\\fi"
         );
-        assert_eq!(
-            ls[5],
-            "\\ifdefined\\pdfoutput\\global\\pdfoutput=1\\fi"
-        );
+        assert_eq!(ls[5], "\\ifdefined\\pdfoutput\\global\\pdfoutput=1\\fi");
         assert_eq!(ls[6], "% \\pdfoutput=1 in comment");
         assert_eq!(
             ls[7],

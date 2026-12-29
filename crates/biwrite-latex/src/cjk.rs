@@ -134,8 +134,9 @@ const PDF_FAMILY: &str = "gbsn";
 /// where it can still set up its own end of preamble. XeLaTeX takes the
 /// system's Chinese fonts, as the Chinese mirror does. LuaLaTeX takes the
 /// Fandol fonts of the TeX distribution, since it cannot load some of the
-/// system's (macOS's Heiti).
-pub fn pretex(engine: Engine) -> String {
+/// system's (macOS's Heiti), or with `fandol` off the Arphic fonts: TeX
+/// Live has no Fandol any more.
+pub fn pretex(engine: Engine, fandol: bool) -> String {
     let code = match engine {
         Engine::Pdflatex => {
             let mut shapes = String::new();
@@ -166,12 +167,26 @@ pub fn pretex(engine: Engine) -> String {
         Engine::Xelatex => {
             "\\AddToHook{env/document/before}{\\RequirePackage[UTF8,scheme=plain]{ctex}}".to_owned()
         }
+        Engine::Lualatex if !fandol => {
+            let bold = format!("BoldFont={LUA_FONT},BoldFeatures={{FakeBold=2}}");
+            format!(
+                "\\AddToHook{{env/document/before}}\
+                 {{\\RequirePackage[UTF8,scheme=plain,fontset=none]{{ctex}}\
+                 \\setCJKmainfont{{{LUA_FONT}}}[{bold},ItalicFont=gkai00mp.ttf]\
+                 \\setCJKsansfont{{{LUA_FONT}}}[{bold}]\
+                 \\setCJKmonofont{{{LUA_FONT}}}[{bold}]}}"
+            )
+        }
         Engine::Lualatex => "\\AddToHook{env/document/before}\
              {\\RequirePackage[UTF8,scheme=plain,fontset=fandol]{ctex}}"
             .to_owned(),
     };
     format!("\\ifdefined\\AddToHook{code}\\fi")
 }
+
+/// What LuaLaTeX sets Chinese in, first choice and second.
+pub(crate) const LUA_FANDOL: &str = "FandolSong-Regular.otf";
+pub(crate) const LUA_FONT: &str = "gbsn00lp.ttf";
 
 /// The file `engine` needs for [`pretex`].
 pub fn package_file(engine: Engine) -> &'static str {
@@ -328,15 +343,18 @@ mod tests {
     #[test]
     fn pretex_keeps_to_one_line_and_skips_old_latex() {
         for engine in [Engine::Pdflatex, Engine::Xelatex, Engine::Lualatex] {
-            let code = pretex(engine);
+            let code = pretex(engine, true);
             assert!(code.starts_with("\\ifdefined\\AddToHook"));
             assert!(code.ends_with("\\fi"));
             assert!(!code.contains('\n'));
             // latexmk puts the code in double quotes for the shell.
             assert!(!code.contains(['"', '$', '`', '%']));
         }
-        assert!(pretex(Engine::Pdflatex).contains("{CJK*}{UTF8}{gbsn}"));
-        assert!(pretex(Engine::Xelatex).contains("scheme=plain]{ctex}"));
-        assert!(pretex(Engine::Lualatex).contains("fontset=fandol]{ctex}"));
+        assert!(pretex(Engine::Pdflatex, true).contains("{CJK*}{UTF8}{gbsn}"));
+        assert!(pretex(Engine::Xelatex, true).contains("scheme=plain]{ctex}"));
+        assert!(pretex(Engine::Lualatex, true).contains("fontset=fandol]{ctex}"));
+        let arphic = pretex(Engine::Lualatex, false);
+        assert!(arphic.contains("fontset=none]{ctex}\\setCJKmainfont{gbsn00lp.ttf}["));
+        assert_eq!(arphic.matches('{').count(), arphic.matches('}').count());
     }
 }
