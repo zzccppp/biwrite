@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 
 use biwrite_core::{Direction, GlossaryEntry};
 use biwrite_providers::prompt::{default_prompt, prompt_file_name};
-use biwrite_providers::{
-    DEFAULT_KEEP_ALIVE_FAILURE_LIMIT, Effort, Preset, ProviderConfig, ProviderKind, WireApi,
-    presets,
-};
+use biwrite_providers::{Effort, Preset, ProviderConfig, ProviderKind, WireApi, presets};
 use serde::{Deserialize, Serialize};
 
 use crate::request_log::LogSettings;
@@ -39,17 +36,12 @@ pub struct ProviderEntry {
     /// Names of the pool's keys, by key fingerprint (never the key itself).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_names: BTreeMap<String, String>,
-    /// When each key of the pool was last answered by a relay that turns
-    /// keys away (Unix milliseconds), by key fingerprint: a key without one
-    /// never got through.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub key_through: BTreeMap<String, u64>,
     /// Keychain items the keys after the first take (see `secrets`).
     /// Versions that store them in one item drop it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub key_parts: usize,
-    /// Keys of the pool the author set aside, by fingerprint: no request,
-    /// squeeze or keep-alive uses them until the author takes them back.
+    /// Keys of the pool the author set aside, by fingerprint: no request
+    /// uses them until the author takes them back.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub key_ignored: BTreeSet<String>,
 }
@@ -113,35 +105,7 @@ pub fn keeps_keys(a: &ProviderConfig, b: &ProviderConfig) -> bool {
     origin(a) == origin(b)
 }
 
-/// A relay that, when full, answers only the keys that got through.
-fn is_crowded_relay(base_url: &str) -> bool {
-    reqwest::Url::parse(base_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| host.contains("anyrouter"))
-}
-
 impl ProviderEntry {
-    /// Getting through applies to it: a crowded relay, or a pool of
-    /// several keys.
-    pub fn squeezable(&self) -> bool {
-        self.config.kind != ProviderKind::Mock && (self.key_count >= 2 || self.crowded_relay())
-    }
-
-    /// A relay that, when full, answers only the keys that got through
-    /// (AnyRouter): the key pool sends to those keys first without a squeeze
-    /// started for it.
-    pub fn crowded_relay(&self) -> bool {
-        is_crowded_relay(&self.config.base_url)
-    }
-
-    /// What a key that got through got through to. A key through for one
-    /// host, model and API is not through for another.
-    pub fn squeeze_target(&self) -> String {
-        let c = &self.config;
-        format!("{:?} {} {} {:?}", c.kind, c.base_url, c.model, c.wire_api)
-    }
-
     /// How much of the stored keys may be read. Versions without key pools
     /// drop `key_count` when they save the settings (it then loads as 1),
     /// versions that keep a pool in one item drop `key_parts` (then the
@@ -156,11 +120,6 @@ impl ProviderEntry {
         }
     }
 }
-
-/// Most keys a squeeze can be asked to get through before it stops.
-pub const MAX_SQUEEZE_ENOUGH: usize = 99;
-/// Largest selectable number of consecutive failed keep-alive requests.
-pub const MAX_KEEP_ALIVE_FAILURE_LIMIT: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -198,39 +157,10 @@ pub struct AppSettings {
     /// Closing the window hides BiWrite in the menu bar or notification
     /// area instead of quitting.
     pub close_to_tray: bool,
-    /// Keys that got through to a relay that turns keys away are sent a
-    /// short translation when idle, so they keep their place.
-    pub keep_alive: bool,
-    /// They are kept alive however long the author is away; off, only
-    /// within half an hour of the author's last use.
-    pub keep_alive_forever: bool,
-    /// Automatically queue retryable failed keep-alives when below the target.
-    pub keep_alive_rejoin: bool,
-    /// Full consecutive failed keep-alives before background requests stop.
-    pub keep_alive_failure_limit: u32,
-    /// Mean minutes between two keep-alives of a key; each wait is drawn
-    /// within a quarter of it either way.
-    pub keep_alive_minutes: f64,
-    /// Mean seconds between two tries of a key in a squeeze; each pause is
-    /// drawn within half of it either way.
-    pub squeeze_seconds: f64,
-    /// A squeeze stops once this many keys got through; those are kept
-    /// alive, and one that loses its place is squeezed back in.
-    pub squeeze_enough: usize,
-    /// The reasoning effort of the tries of a squeeze and of keep-alives.
-    pub squeeze_effort: Effort,
     /// API keys live in a file of the config folder only the user reads
     /// (no keychain prompt at start or after an update), else in the
     /// keychain.
     pub keys_in_file: bool,
-    /// The keys kept alive when last noted (fingerprints, never the keys),
-    /// by provider id: after a restart or an update they are squeezed back
-    /// in. `None` from versions that did not note them.
-    pub kept_keys: Option<BTreeMap<String, Vec<String>>>,
-    /// Background work stopped after failed keep-alives. Only fingerprints
-    /// and redacted error text are stored, tied to the provider target.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub stopped_keys: BTreeMap<String, BTreeMap<String, crate::squeeze_commands::StoppedKey>>,
     /// Files paired by the author (Import translation), by the path of the
     /// document, with the path of its other-language file: the pair comes
     /// back when the document opens again, and builds of its project use
@@ -284,17 +214,7 @@ impl Default for AppSettings {
             latex: LatexSettings::default(),
             check_updates: true,
             close_to_tray: true,
-            keep_alive: true,
-            keep_alive_forever: true,
-            keep_alive_rejoin: false,
-            keep_alive_failure_limit: DEFAULT_KEEP_ALIVE_FAILURE_LIMIT,
             keys_in_file: true,
-            keep_alive_minutes: 4.0,
-            squeeze_seconds: 3.0,
-            squeeze_enough: 2,
-            squeeze_effort: Effort::Low,
-            kept_keys: None,
-            stopped_keys: BTreeMap::new(),
             pairs: BTreeMap::new(),
             assisted_apply: true,
             mirror_preamble: BTreeMap::new(),
@@ -322,7 +242,6 @@ fn mock_entry() -> ProviderEntry {
         has_key: false,
         key_count: 0,
         key_names: BTreeMap::new(),
-        key_through: Default::default(),
         key_parts: 0,
         key_ignored: Default::default(),
     }
@@ -364,9 +283,6 @@ impl AppSettings {
         self.concurrency = self.concurrency.clamp(1, MAX_CONCURRENCY);
         self.batch_size = self.batch_size.clamp(1, biwrite_engine::MAX_BATCH);
         self.translate_delay = self.translate_delay.min(MAX_TRANSLATE_DELAY);
-        self.keep_alive_failure_limit = self
-            .keep_alive_failure_limit
-            .clamp(1, MAX_KEEP_ALIVE_FAILURE_LIMIT);
         self
     }
 
@@ -541,8 +457,6 @@ pub struct ProviderView {
     pub key_names: BTreeMap<String, String>,
     pub builtin: bool,
     pub needs_key: bool,
-    /// Getting through applies (see `ProviderEntry::squeezable`).
-    pub squeezable: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -576,15 +490,7 @@ pub struct SettingsView {
     pub latex: LatexSettings,
     pub check_updates: bool,
     pub close_to_tray: bool,
-    pub keep_alive: bool,
-    pub keep_alive_forever: bool,
-    pub keep_alive_rejoin: bool,
-    pub keep_alive_failure_limit: u32,
     pub keys_in_file: bool,
-    pub keep_alive_minutes: f64,
-    pub squeeze_seconds: f64,
-    pub squeeze_enough: usize,
-    pub squeeze_effort: Effort,
     pub assisted_apply: bool,
     /// This build's version.
     pub version: String,
@@ -603,7 +509,6 @@ pub fn view(settings: &AppSettings, doc_note: String, paths: &Paths) -> Settings
                 key_names: p.key_names.clone(),
                 builtin: p.config.id == MOCK_ID,
                 needs_key: p.config.kind.needs_key() && !p.config.allows_anonymous(),
-                squeezable: p.squeezable(),
             })
             .collect(),
         active_provider: active.config.id.clone(),
@@ -626,15 +531,7 @@ pub fn view(settings: &AppSettings, doc_note: String, paths: &Paths) -> Settings
         latex: settings.latex.clone(),
         check_updates: settings.check_updates,
         close_to_tray: settings.close_to_tray,
-        keep_alive: settings.keep_alive,
-        keep_alive_forever: settings.keep_alive_forever,
-        keep_alive_rejoin: settings.keep_alive_rejoin,
-        keep_alive_failure_limit: settings.keep_alive_failure_limit,
         keys_in_file: settings.keys_in_file,
-        keep_alive_minutes: settings.keep_alive_minutes,
-        squeeze_seconds: settings.squeeze_seconds,
-        squeeze_enough: settings.squeeze_enough,
-        squeeze_effort: settings.squeeze_effort,
         assisted_apply: settings.assisted_apply,
         version: env!("CARGO_PKG_VERSION").to_owned(),
     }
@@ -694,24 +591,72 @@ mod tests {
         assert_eq!(s.effective_concurrency(), 10, "five keys of two each");
     }
 
-    /// Settings written before these options read as on.
+    /// Settings written before the option existed read as on.
     #[test]
-    fn keeping_alive_always_and_assisted_apply_are_on_unless_turned_off() {
-        let old: AppSettings = serde_json::from_str(r#"{"keepAlive": true}"#).unwrap();
-        assert!(old.keep_alive_forever && old.assisted_apply);
-        assert!(
-            !old.keep_alive_rejoin,
-            "failed keys do not rejoin by default"
-        );
-        assert!(old.stopped_keys.is_empty());
-        assert_eq!(old.kept_keys, None, "not noted by an older version");
-        let off: AppSettings =
-            serde_json::from_str(r#"{"keepAliveForever": false, "assistedApply": false}"#).unwrap();
-        assert!(!off.keep_alive_forever && !off.assisted_apply);
+    fn assisted_apply_is_on_unless_turned_off() {
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(old.assisted_apply);
+        let off: AppSettings = serde_json::from_str(r#"{"assistedApply": false}"#).unwrap();
+        assert!(!off.assisted_apply);
         let paths = Paths::in_dir(&std::env::temp_dir());
-        let v = view(&AppSettings::default(), String::new(), &paths);
-        assert!(v.keep_alive_forever && v.assisted_apply);
-        assert!(!v.keep_alive_rejoin);
+        assert!(view(&AppSettings::default(), String::new(), &paths).assisted_apply);
+    }
+
+    /// Settings of versions up to 0.2.38, which sent requests in the
+    /// background: everything else is kept, and what belonged to those
+    /// requests (whatever its value) is gone after the next save.
+    #[test]
+    fn settings_with_background_requests_still_load() {
+        let dir = std::env::temp_dir().join(format!("biwrite-settings-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut entry = serde_json::to_value(deepseek()).unwrap();
+        entry["keyThrough"] = serde_json::json!({"a1b2c3d4e5f6": 1_700_000_000_000_u64});
+        entry["keyIgnored"] = serde_json::json!(["b2c3d4e5f6a1"]);
+        let gone = [
+            "keepAlive",
+            "keepAliveForever",
+            "keepAliveRejoin",
+            "keepAliveFailureLimit",
+            "keepAliveMinutes",
+            "squeezeSeconds",
+            "squeezeEnough",
+            "squeezeEffort",
+            "keptKeys",
+            "stoppedKeys",
+            "keyThrough",
+        ];
+        let old = serde_json::json!({
+            "providers": [entry],
+            "activeProvider": "p-1",
+            "concurrency": 7,
+            "keepAlive": true,
+            "keepAliveForever": true,
+            "keepAliveRejoin": true,
+            "keepAliveFailureLimit": 100,
+            "keepAliveMinutes": 1.0,
+            "squeezeSeconds": 3.0,
+            "squeezeEnough": -1,
+            "squeezeEffort": "unknown",
+            "keptKeys": {"p-1": ["a1b2c3d4e5f6"]},
+            "stoppedKeys": {"p-1": {"a1b2c3d4e5f6": {"target": "t", "failures": 10, "reason": "r"}}},
+            "keysInFile": false,
+        });
+        std::fs::write(&path, old.to_string()).unwrap();
+        let loaded = load(&path);
+        assert!(!loaded.keep_file);
+        assert_eq!(loaded.active_provider, "p-1");
+        assert_eq!((loaded.concurrency, loaded.keys_in_file), (7, false));
+        let provider = loaded.active();
+        assert_eq!((provider.key_count, provider.key_ignored.len()), (2, 1));
+        save(&path, &loaded).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for name in gone {
+            assert!(old.to_string().contains(name));
+            assert!(!saved.contains(name), "{name}");
+        }
+        assert_eq!(load(&path), loaded);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn deepseek() -> ProviderEntry {
@@ -733,47 +678,9 @@ mod tests {
             has_key: true,
             key_count: 2,
             key_names: BTreeMap::new(),
-            key_through: Default::default(),
             key_parts: 0,
             key_ignored: Default::default(),
         }
-    }
-
-    #[test]
-    fn keep_alive_limit_defaults_to_twenty_and_survives_a_settings_reload() {
-        let dir = std::env::temp_dir().join(format!(
-            "biwrite-settings-keep-limit-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        // Existing installs did not store a separate keep-alive limit.
-        std::fs::write(&path, r#"{"keepAlive":true,"keepAliveRejoin":false}"#).unwrap();
-        let mut settings = load(&path);
-        assert_eq!(settings.keep_alive_failure_limit, 20);
-        settings.keep_alive_failure_limit = 30;
-        settings.stopped_keys.entry("p".into()).or_default().insert(
-            "fp".into(),
-            crate::squeeze_commands::StoppedKey {
-                target: "target".into(),
-                failures: 10,
-                reason: "server unavailable".into(),
-            },
-        );
-        save(&path, &settings).unwrap();
-        let loaded = load(&path);
-        assert_eq!(loaded.keep_alive_failure_limit, 30);
-        assert_eq!(loaded.stopped_keys, settings.stopped_keys);
-        let view = view(&loaded, String::new(), &Paths::in_dir(&dir));
-        assert_eq!(
-            serde_json::to_value(view).unwrap()["keepAliveFailureLimit"],
-            30
-        );
-        for (saved, expected) in [(0, 1), (1, 1), (1000, 1000), (1001, 1000)] {
-            std::fs::write(&path, format!(r#"{{"keepAliveFailureLimit":{saved}}}"#)).unwrap();
-            assert_eq!(load(&path).keep_alive_failure_limit, expected);
-        }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

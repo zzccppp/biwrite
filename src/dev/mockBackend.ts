@@ -26,16 +26,13 @@ import type {
 type Args = Record<string, unknown>;
 
 /** Six relay accounts with made-up key tails (never real key material). */
-const DAY = 24 * 60 * 60 * 1000;
-/** Key 6 never got through (?never). */
-const NEVER = new URLSearchParams(window.location.search).has("never");
 const POOL: (Omit<KeyEntry, "name">)[] = [
-  { number: 1, fingerprint: "a1b2c3d4e5f6", tail: "Xa7Q", state: "ready", inFlight: 2, detail: null, lastThrough: Date.now() - 2 * 60_000 },
-  { number: 2, fingerprint: "b2c3d4e5f6a1", tail: "M3kd", state: "ready", inFlight: 1, detail: null, lastThrough: Date.now() - 5 * 60_000 },
-  { number: 3, fingerprint: "c3d4e5f6a1b2", tail: "p0Rz", state: "cooling", inFlight: 0, detail: null, lastThrough: Date.now() - 3 * DAY },
-  { number: 4, fingerprint: "d4e5f6a1b2c3", tail: "Ve2t", state: "ready", inFlight: 2, detail: null, lastThrough: Date.now() - 60_000 },
-  { number: 5, fingerprint: "e5f6a1b2c3d4", tail: "q8Lw", state: "ready", inFlight: 1, detail: null, lastThrough: Date.now() - 9 * 60_000 },
-  { number: 6, fingerprint: "f6a1b2c3d4e5", tail: "Hn5s", state: NEVER ? "idle" : "ready", inFlight: 0, detail: null, lastThrough: NEVER ? null : Date.now() - 4 * 60_000 },
+  { number: 1, fingerprint: "a1b2c3d4e5f6", tail: "Xa7Q", state: "ready", inFlight: 2, detail: null },
+  { number: 2, fingerprint: "b2c3d4e5f6a1", tail: "M3kd", state: "ready", inFlight: 1, detail: null },
+  { number: 3, fingerprint: "c3d4e5f6a1b2", tail: "p0Rz", state: "cooling", inFlight: 0, detail: null },
+  { number: 4, fingerprint: "d4e5f6a1b2c3", tail: "Ve2t", state: "ready", inFlight: 2, detail: null },
+  { number: 5, fingerprint: "e5f6a1b2c3d4", tail: "q8Lw", state: "ready", inFlight: 1, detail: null },
+  { number: 6, fingerprint: "f6a1b2c3d4e5", tail: "Hn5s", state: "ready", inFlight: 0, detail: null },
 ];
 
 function clone<T>(value: T): T {
@@ -73,10 +70,6 @@ const HOLD = PARAMS.has("hold");
 const SLOW = Number(PARAMS.get("slow") ?? 0);
 /** `active=mock`: the offline mock translates (the relay is not in use). */
 const ACTIVE = PARAMS.get("active");
-/** `squeeze=N`: a squeeze gets key k through on its (N + k - 1)-th try, key 6 is invalid. */
-const SQUEEZE = Number(PARAMS.get("squeeze") ?? 3);
-/** `enough=N`: use a different target in an isolated browser fixture. */
-const SQUEEZE_ENOUGH = Math.min(99, Math.max(1, Number(PARAMS.get("enough") ?? 2)));
 /** Figures come as TikZ with a color the template defined before xcolor (?figcolor). */
 const FIGCOLOR = PARAMS.has("figcolor");
 /** The check of an answer cannot repair it (?checkfail). */
@@ -249,7 +242,6 @@ const state = {
         keyNames: {},
         builtin: true,
         needsKey: false,
-        squeezable: false,
       },
       {
         id: "p-relay",
@@ -268,7 +260,6 @@ const state = {
         keyNames: {},
         builtin: false,
         needsKey: true,
-        squeezable: !NEUTRAL,
       },
     ] as ProviderView[],
     activeProvider: ACTIVE === "mock" ? "mock" : "p-relay",
@@ -350,15 +341,7 @@ const state = {
     // No notice of a newer version in the README's pictures.
     checkUpdates: !PARAMS.has("quiet"),
     closeToTray: true,
-    keepAlive: true,
-    keepAliveForever: true,
-    keepAliveRejoin: false,
-    keepAliveFailureLimit: 20,
     keysInFile: true,
-    keepAliveMinutes: 4,
-    squeezeSeconds: 3,
-    squeezeEnough: SQUEEZE_ENOUGH,
-    squeezeEffort: "low",
     assistedApply: true,
     version: "0.2.30",
   } as SettingsView,
@@ -367,14 +350,8 @@ const state = {
   offers: [] as { source: string; translation: string }[],
   /** The last assistant request (for UI tests). */
   lastAssist: null as Record<string, unknown> | null,
-  /** Per key of the pool (by index): when its latest keep-alive was
-   * answered, and whether one is being tried again. */
-  keptAt: [] as (number | null)[],
-  keepRetrying: [] as boolean[],
-  keepAliveFailures: [] as number[],
-  backgroundStopped: [] as boolean[],
-  stopReason: [] as (string | null)[],
   testedKeys: [] as string[],
+  testedProviders: [] as string[],
   /** The preamble lines each smart revert was asked to check. */
   tidies: [] as string[],
   /** Reference images and papers taken from the materials folder. */
@@ -535,174 +512,6 @@ function fillKept(): number {
   return kept.length;
 }
 
-/** A squeeze of the relay's pool: tries per key, and when each key got through. */
-const squeezeRun = {
-  running: false,
-  recoveryOnly: false,
-  started: null as number | null,
-  tries: POOL.map(() => 0),
-  through: POOL.map(() => null as number | null),
-  rejoining: new Set<number>(),
-  timer: undefined as ReturnType<typeof setInterval> | undefined,
-};
-
-function squeezeView() {
-  return {
-    running: squeezeRun.running,
-    started: squeezeRun.started,
-    crowded: squeezeRun.started !== null,
-    // Like the backend: the keys a squeeze tried, and the keys through.
-    keys: squeezeRun.started === null
-      ? []
-      : POOL.map((k, i) => ({
-          fingerprint: k.fingerprint,
-          throughSince: squeezeRun.through[i],
-          lastOk: state.keptAt[i] ?? squeezeRun.through[i],
-          // Set by a test: the latest keep-alive, or one being tried again.
-          keptAt: squeezeRun.through[i] === null ? null : (state.keptAt[i] ?? null),
-          keepRetrying: squeezeRun.through[i] !== null && !!state.keepRetrying[i],
-          keepAliveFailures: state.keepAliveFailures[i] ?? 0,
-          backgroundStopped: !!state.backgroundStopped[i],
-          stopReason: state.stopReason[i] ?? null,
-          tries: squeezeRun.tries[i],
-          trying: squeezeRun.running && (!squeezeRun.recoveryOnly || squeezeRun.rejoining.has(i)) && !state.backgroundStopped[i] && !state.ignoredKeys.has(k.fingerprint) && squeezeRun.through[i] === null && !(i === 5 && squeezeRun.tries[i] > 0),
-          refused: i === 5 && squeezeRun.tries[i] > 0,
-          lastError:
-            state.stopReason[i] ?? (squeezeRun.tries[i] === 0 || squeezeRun.through[i] !== null
-              ? null
-              : i === 5
-                ? "request rejected (HTTP 401): invalid token"
-                : "provider server error (HTTP 500)"),
-        })),
-  };
-}
-
-function squeezeEvent(change: Record<string, unknown>): void {
-  void emit("squeeze", {
-    ...change,
-    providerId: "p-relay",
-    providerName: RELAY.name,
-    running: squeezeRun.running,
-    through: throughCount(),
-    total: POOL.length,
-    keeping: state.settings.keepAlive && squeezeRun.started !== null,
-  });
-}
-
-/** Like the backend's keeper: a round every two seconds while keeping alive is on. */
-setInterval(() => {
-  if (!state.settings.keepAlive || squeezeRun.started === null) return;
-  retryRejoinedKeys();
-  squeezeEvent({ kind: "kept" });
-}, 2000);
-
-function throughCount(): number {
-  return squeezeRun.through.filter((t, i) => t !== null && !state.backgroundStopped[i] && !state.ignoredKeys.has(POOL[i].fingerprint)).length;
-}
-
-function hasEnough(): boolean {
-  return throughCount() >= state.settings.squeezeEnough;
-}
-
-/** The keeper starts a run limited to failed keys queued for recovery. */
-function retryRejoinedKeys(): void {
-  if (squeezeRun.running || hasEnough()) return;
-  const eligible = [...squeezeRun.rejoining].some((index) =>
-    POOL[index] && !state.backgroundStopped[index] && !state.ignoredKeys.has(POOL[index].fingerprint) && squeezeRun.through[index] === null && !(index === 5 && squeezeRun.tries[index] > 0),
-  );
-  if (eligible) startSqueeze(true);
-}
-
-/** Inject one failed keep-alive, without making a network request. */
-function failKeepAlive(index: number, reason = "provider server error (HTTP 500): temporarily unavailable", refused = false, rateLimited = false): void {
-  if (!POOL[index] || state.backgroundStopped[index] || squeezeRun.through[index] === null || state.ignoredKeys.has(POOL[index].fingerprint)) return;
-  state.keepRetrying[index] = true;
-  if (rateLimited && !refused) {
-    squeezeEvent({ kind: "kept" });
-    return;
-  }
-  const failures = (state.keepAliveFailures[index] ?? 0) + 1;
-  state.keepAliveFailures[index] = failures;
-  if (failures < state.settings.keepAliveFailureLimit && !refused) {
-    squeezeEvent({ kind: "kept" });
-    return;
-  }
-  const rejoined = !refused && state.settings.keepAliveRejoin;
-  squeezeRun.through[index] = null;
-  state.keptAt[index] = null;
-  state.keepRetrying[index] = false;
-  state.backgroundStopped[index] = !rejoined;
-  state.stopReason[index] = rejoined ? null : reason;
-  if (rejoined) {
-    squeezeRun.tries[index] = 0;
-    state.keepAliveFailures[index] = 0;
-    squeezeRun.rejoining.add(index);
-  } else {
-    squeezeRun.rejoining.delete(index);
-  }
-  squeezeEvent({ kind: "keyStopped", number: POOL[index].number, fingerprint: POOL[index].fingerprint, failures, reason, rejoined });
-}
-
-/** A successful keep-alive resets consecutive failures, unless already stopped. */
-function answerKeepAlive(index: number): void {
-  if (!POOL[index] || state.backgroundStopped[index] || squeezeRun.through[index] === null) return;
-  state.keptAt[index] = Date.now();
-  state.keepAliveFailures[index] = 0;
-  state.keepRetrying[index] = false;
-  squeezeEvent({ kind: "kept" });
-}
-
-/** Compatibility helper for older UI tests: exhaust a key's retry allowance. */
-function dropKey(index: number): void {
-  state.keepAliveFailures[index] = state.settings.keepAliveFailureLimit - 1;
-  failKeepAlive(index);
-}
-
-function startSqueeze(recoveryOnly = false): void {
-  // Like the backend: a new squeeze counts its tries afresh, keys through stay.
-  if (!recoveryOnly) squeezeRun.tries = POOL.map(() => 0);
-  squeezeRun.recoveryOnly = recoveryOnly;
-  squeezeRun.running = true;
-  squeezeRun.started = Date.now();
-  squeezeEvent({ kind: "started" });
-  if (hasEnough()) {
-    stopSqueeze(true);
-    return;
-  }
-  squeezeRun.timer = setInterval(() => {
-    if (squeezeRun.recoveryOnly && !state.settings.keepAlive) {
-      stopSqueeze(false);
-      return;
-    }
-    for (let i = 0; i < POOL.length; i++) {
-      if (squeezeRun.recoveryOnly && !squeezeRun.rejoining.has(i)) continue;
-      if (state.backgroundStopped[i] || state.ignoredKeys.has(POOL[i].fingerprint) || squeezeRun.through[i] !== null || (i === 5 && squeezeRun.tries[i] > 0)) continue;
-      squeezeRun.tries[i] += 1;
-      if (i < 5 && squeezeRun.tries[i] >= SQUEEZE + i) {
-        squeezeRun.through[i] = Date.now();
-        state.keepAliveFailures[i] = 0;
-        state.keepRetrying[i] = false;
-        squeezeRun.rejoining.delete(i);
-        squeezeEvent({ kind: "through", number: i + 1 });
-        if (hasEnough()) {
-          stopSqueeze(true);
-          break;
-        }
-      } else {
-        squeezeEvent({ kind: "tried" });
-      }
-    }
-    if (squeezeRun.running && POOL.every((k, i) => (squeezeRun.recoveryOnly && !squeezeRun.rejoining.has(i)) || state.ignoredKeys.has(k.fingerprint) || state.backgroundStopped[i] || squeezeRun.through[i] !== null || (i === 5 && squeezeRun.tries[i] > 0))) stopSqueeze(true);
-  }, 600);
-}
-
-function stopSqueeze(allThrough: boolean): void {
-  if (!squeezeRun.running) return;
-  clearInterval(squeezeRun.timer);
-  squeezeRun.running = false;
-  squeezeEvent({ kind: "ended", allThrough });
-}
-
 /** Hold the blocks edited from `before` to `state.text` for the translation delay (`hold`). */
 function holdEdited(before: string): void {
   const delay = state.settings.translateDelay * 1000;
@@ -795,9 +604,9 @@ function seedRecords(): void {
     }),
     fakeRecord({ state: "in_flight", durationMs: null, firstTokenMs: null, httpStatus: null, response: { model: null, effort: null, serviceTier: null }, usage: { inputTokens: null, cachedTokens: null, outputTokens: null, reasoningTokens: null } }),
   ];
-  // `logpurposes`: keep-alives and a test too.
+  // `logpurposes`: tests too.
   if (PARAMS.has("logpurposes")) {
-    state.records.push(fakeRecord({ purpose: "keep-alive" }), fakeRecord({ purpose: "keep-alive" }), fakeRecord({ purpose: "keep-alive" }), fakeRecord({ purpose: "test" }));
+    state.records.push(fakeRecord({ purpose: "test" }), fakeRecord({ purpose: "test" }), fakeRecord({ purpose: "test" }));
   }
 }
 
@@ -924,8 +733,8 @@ const RELEASES = [
 ];
 
 let mockScan = 0;
-const mockImported = new Set<number>();
-let mockRetry = false;
+const mockImported = new Set<string>();
+let mockRows: { site: string; model: string }[] = [];
 let updateProgress: import("../lib/types").UpdateProgress | null = null;
 const handlers: Record<string, (args: Args) => unknown> = {
   update_progress: () => updateProgress,
@@ -1310,29 +1119,8 @@ const handlers: Record<string, (args: Args) => unknown> = {
     state.settings.keysInFile = Boolean(a.on);
     return state.settings;
   },
-  set_keep_alive: (a) => {
-    state.settings.keepAlive = Boolean(a.on);
-    if (!state.settings.keepAlive) {
-      squeezeRun.rejoining.clear();
-      if (squeezeRun.recoveryOnly) stopSqueeze(false);
-    }
-    if (squeezeRun.started !== null) squeezeEvent({ kind: "kept" });
-    return clone(state.settings);
-  },
   set_assisted_apply: (a) => {
     state.settings.assistedApply = Boolean(a.on);
-    return clone(state.settings);
-  },
-  set_keep_alive_forever: (a) => {
-    state.settings.keepAliveForever = Boolean(a.on);
-    return clone(state.settings);
-  },
-  set_keep_alive_rejoin: (a) => {
-    state.settings.keepAliveRejoin = Boolean(a.on);
-    return clone(state.settings);
-  },
-  set_keep_alive_failure_limit: (a) => {
-    state.settings.keepAliveFailureLimit = Math.min(1000, Math.max(1, Math.round(Number(a.limit))));
     return clone(state.settings);
   },
   set_tray_language: () => null,
@@ -1702,35 +1490,30 @@ const handlers: Record<string, (args: Args) => unknown> = {
   ccauth_link: () => null,
   ccauth_cancel: () => { mockScan++; return null; },
   ccauth_scan: (a) => {
+    // `ccauth=`: found (some available), unchecked (nothing available), unsupported, none or empty.
     const mode = a.export ? "found" : PARAMS.get("ccauth") ?? "found";
     const rows = [["main", "model-a", "available"], ["lab", "model-a", "available"], ["backup", "model-b", "available"],
       ["lab", "model-c", "unknown"], ["backup", "model-c", "unavailable"], ["backup", "model-d", "unsupported"]].filter(([, , status]) =>
-      mode === "unsupported" || (mode === "unchecked") === (status !== "available")).map(([site, model, status], id) => ({
+      mode === "unsupported" || (mode === "unchecked" ? status !== "available" : status !== "unsupported")).map(([site, model, status], id) => ({
       id, site, host: "api.example.com", kind: "chat", model,
-      keyTail: ["k3Qa", "9fTz", "Lm27"][["main", "lab", "backup"].indexOf(site)], imported: mockImported.has(id), reason: "", status: mode === "unsupported" ? "unsupported" : status,
+      keyTail: ["k3Qa", "9fTz", "Lm27"][["main", "lab", "backup"].indexOf(site)], imported: mockImported.has(`${site} ${model}`), reason: "", status: mode === "unsupported" ? "unsupported" : status,
     }));
-    return { token: String(++mockScan), found: mode !== "none", skipped: 0, rows: ["none", "empty"].includes(mode) ? [] : rows };
+    mockRows = ["none", "empty"].includes(mode) ? [] : rows;
+    return { token: String(++mockScan), found: mode !== "none", skipped: 0, rows: mockRows };
   },
   ccauth_import: async (a) => {
-    const ids = a.ids as number[];
-    for (const id of ids) {
-      (a.progress as { onmessage?: (event: unknown) => void })?.onmessage?.({ id, status: "testing" });
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      if (Number(a.token) !== mockScan) throw "cancelled";
-    }
-    const results = ids.map((id) => {
-      const status = PARAMS.get("ccauth") === "partial" && id === 1 && !mockRetry ? "rate" : "imported";
-      if (status === "imported" && !mockImported.has(id)) {
-        mockImported.add(id);
-        const [site, model] = [["main", "model-a"], ["lab", "model-a"], ["backup", "model-b"], ["lab", "model-c"], ["backup", "model-c"]][id];
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (Number(a.token) !== mockScan) throw "stale";
+    return (a.ids as number[]).map((id) => {
+      const { site, model } = mockRows[id];
+      if (!mockImported.has(`${site} ${model}`)) {
+        mockImported.add(`${site} ${model}`);
         const existing = state.settings.providers.find((p) => p.id === `cc-${model}`);
         if (existing) existing.keyCount++;
         else state.settings.providers.push({ ...state.settings.providers[1], ...chatDefaults, id: `cc-${model}`, name: `${site} · ${model}`, model, keyCount: 1, keyNames: {}, baseUrl: "https://api.example.com/v1" });
       }
-      return { id, status };
+      return { id, status: "imported" };
     });
-    if (ids.includes(1)) mockRetry = true;
-    return results;
   },
   set_assistant_provider: (a) => {
     state.settings.assistantProvider = String(a.id);
@@ -1747,25 +1530,12 @@ const handlers: Record<string, (args: Args) => unknown> = {
     const fingerprint = String(a.fingerprint);
     if (a.ignored) {
       state.ignoredKeys.add(fingerprint);
-      const index = POOL.findIndex((k) => k.fingerprint === fingerprint);
-      if (index >= 0) squeezeRun.through[index] = null;
     } else state.ignoredKeys.delete(fingerprint);
     return clone(state.settings);
   },
   copy_api_key: (a) => {
     state.copied = `sk-mock-${String(a.fingerprint)}`;
     return null;
-  },
-  set_squeeze_effort: (a) => {
-    state.settings.squeezeEffort = String(a.effort) as typeof state.settings.squeezeEffort;
-    return clone(state.settings);
-  },
-  set_pacing: (a) => {
-    state.settings.keepAliveMinutes = Math.min(30, Math.max(1, Number(a.keepAliveMinutes)));
-    state.settings.squeezeSeconds = Math.min(120, Math.max(1, Number(a.squeezeSeconds)));
-    state.settings.squeezeEnough = Math.min(99, Math.max(1, Math.round(Number(a.squeezeEnough))));
-    if (squeezeRun.running && hasEnough()) stopSqueeze(true);
-    return clone(state.settings);
   },
   rename_api_key: (a) => {
     state.settings.providers[1].keyNames[String(a.fingerprint)] = String(a.name);
@@ -1780,7 +1550,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
     const fresh = `ff${Date.now().toString(16).slice(-10)}`;
     if (names[k.fingerprint]) names[fresh] = names[k.fingerprint];
     delete names[k.fingerprint];
-    Object.assign(k, { fingerprint: fresh, tail: key.slice(-4), lastThrough: null, state: "idle" });
+    Object.assign(k, { fingerprint: fresh, tail: key.slice(-4), state: "idle" });
     state.swapped.push(Number(a.number));
     return clone(state.settings);
   },
@@ -1788,7 +1558,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
     state.testedKeys.push(String(a.fingerprint));
     return { question: "考考你：用一句话形容熊猫。像天气预报员一样说。", answer: "今日熊猫指数满格，黑白配色稳定，局部地区有竹子降落。" };
   },
-  test_provider: () => ({ question: "Name a city that starts with K. Answer like a pirate.", answer: "Arr, Kyoto it be, matey!" }),
+  test_provider: (a) => {
+    state.testedProviders.push(String(a.id));
+    return { question: "Name a city that starts with K. Answer like a pirate.", answer: "Arr, Kyoto it be, matey!" };
+  },
   list_provider_models: (a) => {
     const draft = a.provider as ProviderView | undefined;
     const kind = draft?.kind ?? state.settings.providers.find((x) => x.id === String(a.id))?.kind;
@@ -1803,29 +1576,6 @@ const handlers: Record<string, (args: Args) => unknown> = {
     state.settings.activeProvider = p.id;
     state.settings.activeLabel = p.kind === "mock" ? "Mock" : `${p.name} · ${p.model}`;
     return clone(state.settings);
-  },
-  squeeze_status: () => clone(squeezeView()),
-  squeeze_start: () => {
-    if (!squeezeRun.running) startSqueeze();
-    return clone(squeezeView());
-  },
-  squeeze_stop: () => {
-    squeezeRun.rejoining.clear();
-    stopSqueeze(false);
-    return clone(squeezeView());
-  },
-  squeeze_resume_key: (a) => {
-    const index = POOL.findIndex((k) => k.fingerprint === String(a.fingerprint));
-    if (index < 0) throw new Error("the keys have changed; reopen the settings and try again");
-    if (state.ignoredKeys.has(POOL[index].fingerprint)) throw new Error("the key is ignored");
-    state.backgroundStopped[index] = false;
-    state.stopReason[index] = null;
-    state.keepAliveFailures[index] = 0;
-    state.keepRetrying[index] = false;
-    squeezeRun.tries[index] = 0;
-    squeezeRun.rejoining.delete(index);
-    squeezeEvent({ kind: "kept" });
-    return clone(squeezeView());
   },
   set_batch_size: (a) => {
     state.settings.batchSize = Number(a.size);
@@ -1853,7 +1603,6 @@ const handlers: Record<string, (args: Args) => unknown> = {
         keyNames: {},
         builtin: false,
         needsKey: p.kind !== "mock",
-        squeezable: false,
       };
       state.settings.providers.push(added);
       return [state.settings, added.id];
@@ -1964,4 +1713,4 @@ export function installMockBackend(): void {
   }, 1500);
 }
 
-export const mockState = Object.assign(state, { dropKey, failKeepAlive, answerKeepAlive, squeezeStatus: squeezeView });
+export const mockState = state;

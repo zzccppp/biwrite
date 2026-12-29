@@ -1,9 +1,9 @@
 <script lang="ts">
   import { modal } from "../modal";
   import { onMount } from "svelte";
-  import { count, type MessageKey, t } from "../i18n.svelte";
+  import { count, t } from "../i18n.svelte";
   import { errorMessage, settingsIpc } from "../ipc";
-  import type { Effort, KeyEntry, ProviderView, SettingsView, SqueezeKey, SqueezeView } from "../types";
+  import type { KeyEntry, ProviderView, SettingsView } from "../types";
 
   interface Props {
     provider: ProviderView;
@@ -19,51 +19,9 @@
   let busy = $state<string | null>(null);
   let message = $state<{ ok: boolean; text: string } | null>(null);
   let loaded = $state(false);
-  let squeeze = $state<SqueezeView | null>(null);
   /** The key a new one is being pasted for (by fingerprint), and the paste. */
   let swapping = $state<string | null>(null);
   let fresh = $state("");
-  /** Keep the keys that got through alive (a setting for every provider). */
-  let keepAlive = $state<boolean | null>(null);
-  /** However long the author is away, or half an hour after the last use. */
-  let forever = $state(true);
-  let rejoin = $state(false);
-  let keepAliveFailureLimit = $state(20);
-  const keepAliveFailureLimits = $derived([...new Set([5, 10, 20, 30, 50, 100, keepAliveFailureLimit])].sort((a, b) => a - b));
-  /** Mean minutes between keep-alives, and seconds between tries. */
-  let keepMinutes = $state(4);
-  let trySeconds = $state(3);
-  /** A squeeze stops once this many keys got through. */
-  let enough = $state(2);
-  /** The reasoning effort of the tries and the keep-alives. */
-  let squeezeEffort = $state<Effort>("low");
-  const squeezeEfforts: { value: Effort; label: MessageKey }[] = [
-    { value: "low", label: "provider.effort.low" },
-    { value: "medium", label: "provider.effort.medium" },
-    { value: "high", label: "provider.effort.high" },
-    { value: "xhigh", label: "provider.effort.xhigh" },
-    { value: "max", label: "provider.effort.max" },
-  ];
-
-  async function setSqueezeEffort(effort: Effort): Promise<void> {
-    const view = await act("effort", () => settingsIpc.setSqueezeEffort(effort));
-    if (view) {
-      squeezeEffort = view.squeezeEffort;
-      onchange(view);
-    }
-  }
-
-  async function setPacing(minutes: number, seconds: number, keys = enough): Promise<void> {
-    if (!(minutes > 0) || !(seconds > 0) || !(keys >= 1)) return;
-    const view = await act("pace", () => settingsIpc.setPacing(minutes, seconds, Math.round(keys)));
-    if (view) {
-      keepMinutes = view.keepAliveMinutes;
-      trySeconds = view.squeezeSeconds;
-      enough = view.squeezeEnough;
-      onchange(view);
-    }
-  }
-
   /** Set key `k` aside, or use it again. */
   async function setIgnored(k: KeyEntry, ignored: boolean): Promise<void> {
     const view = await act(`ignore-${k.fingerprint}`, () => settingsIpc.setKeyIgnored(provider.id, k.fingerprint, ignored));
@@ -72,47 +30,6 @@
       onchange(view);
     }
   }
-  const round = (n: number) => Math.round(n * 10) / 10;
-
-  async function setKeepAlive(on: boolean): Promise<void> {
-    const view = await act("keep", () => settingsIpc.setKeepAlive(on));
-    if (view) {
-      keepAlive = view.keepAlive;
-      onchange(view);
-    }
-  }
-
-  async function setForever(on: boolean): Promise<void> {
-    const view = await act("forever", () => settingsIpc.setKeepAliveForever(on));
-    if (view) {
-      forever = view.keepAliveForever;
-      onchange(view);
-    }
-  }
-
-  async function setRejoin(checkbox: HTMLInputElement): Promise<void> {
-    const view = await act("rejoin", () => settingsIpc.setKeepAliveRejoin(checkbox.checked));
-    if (view) {
-      rejoin = view.keepAliveRejoin;
-      onchange(view);
-    } else {
-      checkbox.checked = rejoin;
-    }
-  }
-
-  async function setKeepAliveFailureLimit(select: HTMLSelectElement): Promise<void> {
-    const limit = Number(select.value);
-    const view = await act("keep-limit", () => settingsIpc.setKeepAliveFailureLimit(limit));
-    if (view) {
-      keepAliveFailureLimit = view.keepAliveFailureLimit;
-      onchange(view);
-    } else {
-      select.value = String(keepAliveFailureLimit);
-    }
-  }
-  /** Ticks every few seconds, so "3 min ago" moves on. */
-  let now = $state(Date.now());
-
   const perKey = $derived(provider.keyConcurrency ?? null);
   /** Keys requests go to: those not set aside. */
   const usable = $derived(keys.filter((k) => !k.ignored).length);
@@ -139,54 +56,6 @@
     }
     loaded = true;
   }
-
-  async function refreshSqueeze(): Promise<void> {
-    now = Date.now();
-    if (!provider.squeezable && !squeeze?.running) {
-      squeeze = null;
-      return;
-    }
-    try {
-      squeeze = await settingsIpc.squeezeStatus(provider.id);
-    } catch {
-      // The next tick tries again.
-    }
-  }
-
-  async function toggleSqueeze(): Promise<void> {
-    const view = await act("squeeze", () =>
-      squeeze?.running ? settingsIpc.squeezeStop(provider.id) : settingsIpc.squeezeStart(provider.id),
-    );
-    if (view) squeeze = view;
-  }
-
-  async function resumeKey(k: KeyEntry): Promise<void> {
-    const view = await act(`resume-${k.fingerprint}`, () => settingsIpc.squeezeResumeKey(provider.id, k.fingerprint));
-    if (!view) return;
-    squeeze = view;
-    message = { ok: true, text: t(view.running ? "squeeze.resumedRunning" : "squeeze.resumed", { n: k.number }) };
-  }
-
-  function squeezeOf(k: KeyEntry): SqueezeKey | undefined {
-    return squeeze?.keys.find((s) => s.fingerprint === k.fingerprint);
-  }
-
-  function ago(ms: number): string {
-    const minutes = Math.floor((now - ms) / 60_000);
-    if (minutes < 1) return t("squeeze.agoNow");
-    if (minutes < 60) return t("squeeze.agoMin", { n: minutes });
-    if (minutes < 48 * 60) return t("squeeze.agoHour", { n: Math.floor(minutes / 60) });
-    return t("squeeze.agoDay", { n: Math.floor(minutes / (24 * 60)) });
-  }
-
-  /** A key that got through and was not answered for five minutes may
-   * have lost its place. */
-  const STALE_MS = 5 * 60_000;
-
-  /** Keys that got through are shown while that matters: the relay turns
-   * keys away, or a squeeze ran. A pool where every key answers shows its
-   * usual states. */
-  const showThrough = $derived(!!squeeze && (squeeze.running || squeeze.started !== null || squeeze.crowded));
 
   /** Live state from the provider in use (no keychain access). */
   async function refreshState(): Promise<void> {
@@ -313,30 +182,9 @@
 
   onMount(() => {
     void reload();
-    void refreshSqueeze();
-    settingsIpc
-      .get()
-      .then((view) => {
-        keepAlive = view.keepAlive;
-        forever = view.keepAliveForever;
-        rejoin = view.keepAliveRejoin ?? false;
-        keepAliveFailureLimit = view.keepAliveFailureLimit ?? 20;
-        keepMinutes = view.keepAliveMinutes ?? 4;
-        trySeconds = view.squeezeSeconds ?? 3;
-        enough = view.squeezeEnough ?? 2;
-        squeezeEffort = view.squeezeEffort ?? "low";
-      })
-      .catch(() => {});
-    const timer = setInterval(() => {
-      void refreshState();
-      void refreshSqueeze();
-    }, 1500);
+    const timer = setInterval(() => void refreshState(), 1500);
     return () => clearInterval(timer);
   });
-
-  // A keep-alive is drawn within a minute of the mean either way, or a
-  // quarter of a shorter mean (as the keeper draws it).
-  const keepSpread = (minutes: number) => Math.min(1, minutes * 0.25);
 
   const stateLabel = {
     ready: "keys.state.ready",
@@ -390,110 +238,6 @@
         {#each [3, 5, 8, 10, 15, 20, 50, 100] as n (n)}<option value={n}>{n}</option>{/each}
       </select>
     </label>
-    {#if provider.squeezable && keepAlive !== null}
-      <label class="inline keep" title={t("squeeze.keepAliveHint")}>
-        <input
-          type="checkbox"
-          checked={keepAlive}
-          disabled={!!busy}
-          onchange={(e) => void setKeepAlive(e.currentTarget.checked)}
-        />
-        <span class="label smallcaps">{t("squeeze.keepAlive")}</span>
-      </label>
-      <label class="inline keep forever" title={t("squeeze.foreverHint")}>
-        <input
-          type="checkbox"
-          checked={forever}
-          disabled={!!busy || !keepAlive}
-          onchange={(e) => void setForever(e.currentTarget.checked)}
-        />
-        <span class="label smallcaps">{t("squeeze.forever")}</span>
-      </label>
-      <label class="inline rejoin" title={t("squeeze.rejoinHint")}>
-        <input
-          type="checkbox"
-          checked={rejoin}
-          disabled={!!busy || !keepAlive}
-          onchange={(e) => void setRejoin(e.currentTarget)}
-        />
-        <span class="label smallcaps">{t("squeeze.rejoin")}</span>
-      </label>
-    {/if}
-    {#if squeeze?.running || (provider.squeezable && keys.length > 0)}
-      <span class="spacer"></span>
-      <button class="btn squeeze" class:primary={!squeeze?.running} onclick={toggleSqueeze} disabled={!!busy}>
-        {squeeze?.running ? t("squeeze.stop") : t("squeeze.start")}
-      </button>
-    {/if}
-    {#if provider.squeezable && keepAlive !== null}
-      <span class="break"></span>
-      <label class="inline pace" title={t("squeeze.failureLimitHint")}>
-        <span class="label smallcaps">{t("squeeze.failureLimit")}</span>
-        <select
-          class="input"
-          value={keepAliveFailureLimit}
-          disabled={!!busy}
-          onchange={(e) => void setKeepAliveFailureLimit(e.currentTarget)}
-        >
-          {#each keepAliveFailureLimits as n (n)}
-            <option value={n}>{n === 20 ? t("squeeze.failureLimitDefault") : n}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="inline pace" title={t("squeeze.keepEveryHint", { low: round(keepMinutes - keepSpread(keepMinutes)), high: round(keepMinutes + keepSpread(keepMinutes)) })}>
-        <span class="label smallcaps">{t("squeeze.keepEvery")}</span>
-        <input
-          class="input"
-          type="number"
-          min="1"
-          max="30"
-          step="0.5"
-          value={keepMinutes}
-          disabled={!!busy}
-          onchange={(e) => void setPacing(Number(e.currentTarget.value), trySeconds)}
-        />
-        <span class="label">{t("squeeze.minutes")}</span>
-      </label>
-      <label class="inline pace" title={t("squeeze.tryEveryHint", { low: round(trySeconds * 0.5), high: round(trySeconds * 1.5) })}>
-        <span class="label smallcaps">{t("squeeze.tryEvery")}</span>
-        <input
-          class="input"
-          type="number"
-          min="1"
-          max="120"
-          step="1"
-          value={trySeconds}
-          disabled={!!busy}
-          onchange={(e) => void setPacing(keepMinutes, Number(e.currentTarget.value))}
-        />
-        <span class="label">{t("squeeze.seconds")}</span>
-      </label>
-      <label class="inline pace" title={t("squeeze.enoughHint")}>
-        <span class="label smallcaps">{t("squeeze.enough")}</span>
-        <input
-          class="input"
-          type="number"
-          min="1"
-          max="99"
-          step="1"
-          value={enough}
-          disabled={!!busy}
-          onchange={(e) => void setPacing(keepMinutes, trySeconds, Number(e.currentTarget.value))}
-        />
-        <span class="label">{t("squeeze.enoughUnit")}</span>
-      </label>
-      <label class="inline pace" title={t("squeeze.effortHint")}>
-        <span class="label smallcaps">{t("squeeze.effort")}</span>
-        <select
-          class="input"
-          value={squeezeEffort}
-          disabled={!!busy}
-          onchange={(e) => void setSqueezeEffort(e.currentTarget.value as Effort)}
-        >
-          {#each squeezeEfforts as o (o.value)}<option value={o.value}>{t(o.label)}</option>{/each}
-        </select>
-      </label>
-    {/if}
   </div>
 
   <div class="table">
@@ -506,23 +250,11 @@
       <span></span>
     </div>
     {#each keys as k (k.fingerprint)}
-      {@const sq = squeezeOf(k)}
-      {@const through = showThrough && !!sq?.throughSince && !sq.backgroundStopped && k.state !== "cooling" && k.state !== "rejected"}
       <div
         class="entry"
         class:ignored={k.ignored}
         data-fingerprint={k.fingerprint}
         data-state={k.state}
-        data-squeeze={sq?.backgroundStopped
-          ? "stopped"
-          : through
-            ? "through"
-            : sq?.refused
-              ? "refused"
-              : squeeze?.running && sq && !sq.throughSince
-                ? "trying"
-                : null}
-        class:stale={through && !!sq?.lastOk && now - sq.lastOk > STALE_MS}
       >
         <span class="mono faint">{k.number}</span>
         <input
@@ -536,44 +268,8 @@
         <span class="mono">…{k.tail}</span>
         {#if k.ignored}
           <span class="state" title={t("keys.ignoreHint")}>{t("keys.ignored")}</span>
-        {:else if sq?.backgroundStopped}
-          <span class="state" title={sq.stopReason ?? ""}>{t("squeeze.stopped")}</span>
-        {:else if through && sq?.throughSince}
-          <!-- Got through, then kept alive (since the latest keep-alive), or
-               its keep-alive being tried again. -->
-          <span
-            class="state"
-            class:retrying={sq.keepRetrying}
-            title={[
-              t("squeeze.throughSince", { ago: ago(sq.throughSince) }),
-              sq.lastOk ? t("squeeze.lastOk", { ago: ago(sq.lastOk) }) : "",
-              sq.keptAt ? t("squeeze.keptAt", { ago: ago(sq.keptAt) }) : "",
-              sq.keepRetrying ? t("squeeze.failures", { n: sq.keepAliveFailures }) : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          >
-            <!-- The time since it was last answered, by a keep-alive or any
-                 other request. -->
-            {sq.keepRetrying
-              ? t("squeeze.keepRetrying", { ago: ago(sq.lastOk ?? sq.throughSince) })
-              : sq.keptAt
-                ? t("squeeze.kept", { ago: ago(Math.max(sq.keptAt, sq.lastOk ?? 0)) })
-                : t("squeeze.through", { ago: ago(sq.throughSince) })}
-          </span>
-        {:else if squeeze?.running && sq && !sq.refused && !sq.throughSince}
-          <span class="state" title={sq.lastError ?? ""}>{t("squeeze.trying", { n: sq.tries + (sq.trying ? 1 : 0) })}</span>
-        {:else if provider.squeezable && k.lastThrough === null && k.state !== "ready" && !sq?.refused}
-          <span class="state never" title={sq?.lastError ?? k.detail ?? ""}>{t("keys.neverThrough")}</span>
         {:else}
-          <span
-            class="state"
-            title={sq?.lastError ??
-              k.detail ??
-              (provider.squeezable && k.lastThrough ? t("keys.lastThrough", { ago: ago(k.lastThrough) }) : "")}
-          >
-            {t(stateLabel[sq?.refused ? "rejected" : k.state])}
-          </span>
+          <span class="state" title={k.detail ?? ""}>{t(stateLabel[k.state])}</span>
         {/if}
         <span class="num mono">{k.inFlight}</span>
         <span class="actions">
@@ -592,14 +288,6 @@
           <button class="remove" onclick={() => remove(k)} disabled={!!busy} aria-label={t("common.remove")}>✕</button>
         </span>
       </div>
-      {#if sq?.backgroundStopped && !k.ignored}
-        <div class="stop-detail" data-fingerprint={k.fingerprint}>
-          <span>{t("squeeze.stopDetail", { n: sq.keepAliveFailures })} {sq.stopReason ?? ""}</span>
-          <button class="btn resume" onclick={() => void resumeKey(k)} disabled={!!busy}>
-            {t("squeeze.resume")}
-          </button>
-        </div>
-      {/if}
       {#if swapping === k.fingerprint}
         <div class="swap row">
           <input
@@ -772,62 +460,9 @@
   .entry[data-state="cooling"] .state {
     color: var(--accent);
   }
-  .entry .state.retrying {
-    color: var(--accent);
-  }
   .entry[data-state="rejected"] .state,
   .entry.ignored > :not(.actions) {
     opacity: 0.5;
-  }
-  .pace .input {
-    width: 58px;
-    padding: 2px 6px;
-  }
-  .pace select.input {
-    width: auto;
-  }
-  /* The pauses, the number of keys and the effort go on a line of their
-     own, below the button. */
-  .break {
-    flex-basis: 100%;
-    height: 0;
-  }
-  .entry[data-squeeze="refused"] .state {
-    color: var(--error);
-  }
-  .entry[data-squeeze="stopped"] .state {
-    color: var(--error);
-    font-style: normal;
-  }
-  .stop-detail {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 5px 0 8px 38px;
-    border-bottom: 1px solid var(--rule);
-    color: var(--error);
-    font-size: 12.5px;
-  }
-  .stop-detail > span {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .stop-detail .resume {
-    flex-shrink: 0;
-  }
-  .entry[data-squeeze="through"] .state {
-    color: #3f8f5a;
-    font-style: normal;
-  }
-  .entry[data-squeeze="through"].stale .state {
-    color: var(--accent);
-  }
-  .entry[data-squeeze="trying"] .state {
-    color: var(--accent);
-  }
-  .state.never {
-    color: var(--error);
   }
   .actions .btn.on {
     background: var(--paper-2);

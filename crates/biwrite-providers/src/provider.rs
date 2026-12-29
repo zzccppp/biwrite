@@ -24,14 +24,10 @@ use crate::http::{Core, error_from_response, invalid, send};
 use crate::keys::{Failover, KeyFn, KeyStatus, Lease};
 use crate::observe::{Declared, RequestObserver, RequestRecord, Tap, endpoint_label};
 use crate::prompt::{self, PromptSource};
-use crate::squeeze::SqueezeBoard;
 use crate::{anthropic, openai, responses};
 
 /// Purpose of translation requests (part of every record).
 pub const TRANSLATE: &str = "translate";
-/// The purpose of a short translation that keeps a key's place at a
-/// crowded relay (see [`crate::squeeze::ping`]).
-pub const KEEP_ALIVE: &str = "keep-alive";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wire {
@@ -88,7 +84,6 @@ pub(crate) fn refused(purpose: &str) -> TranslateError {
 }
 
 pub struct HttpProvider {
-    single_attempt: bool,
     core: Core,
     wire: Wire,
     endpoint: String,
@@ -115,16 +110,10 @@ impl HttpProvider {
             ),
         };
         Ok(Self {
-            single_attempt: false,
             core: Core::new(config, keys, prompts, observer)?,
             wire,
             endpoint,
         })
-    }
-
-    pub fn single_attempt(mut self) -> Self {
-        self.single_attempt = true;
-        self
     }
 
     /// Per-key state of the pool, once the keys have been read.
@@ -135,12 +124,6 @@ impl HttpProvider {
     /// The configuration it was built for.
     pub fn config(&self) -> &ProviderConfig {
         &self.core.config
-    }
-
-    /// Send requests to the keys on `board` first, and record there the
-    /// keys that get through (see [`crate::squeeze`]).
-    pub fn join_board(&self, board: Arc<SqueezeBoard>) {
-        self.core.keys.join_board(board);
     }
 
     /// The keys changed: read them from `keys` before the next request.
@@ -267,9 +250,6 @@ impl HttpProvider {
                 }
                 Err(err) => err,
             };
-            if self.single_attempt {
-                return Err(err);
-            }
             if param_retries < droppable.len()
                 && let Some(param) = self.core.retry_without(&err, droppable, &body.sent)
             {
@@ -301,7 +281,7 @@ impl HttpProvider {
             let failover = self.core.keys.report(&lease, &err);
             let again = match failover {
                 Failover::No => false,
-                Failover::Now | Failover::Again => {
+                Failover::Now => {
                     key_retries + 1 < lease.count && !(transient && transient_retries > 0)
                 }
                 // Keys were added meanwhile (once per reload).
@@ -310,19 +290,11 @@ impl HttpProvider {
             if again {
                 key_retries += 1;
                 transient_retries += usize::from(transient);
-                tap.note(if failover == Failover::Again {
-                    format!(
-                        "key {} of {} got through to the crowded relay: asking it again",
-                        lease.index + 1,
-                        lease.count
-                    )
-                } else {
-                    format!(
-                        "key {} of {} set aside: retrying with another key",
-                        lease.index + 1,
-                        lease.count
-                    )
-                });
+                tap.note(format!(
+                    "key {} of {} set aside: retrying with another key",
+                    lease.index + 1,
+                    lease.count
+                ));
                 tap.finish(&Err::<(), _>(err), 0);
                 on_partial("");
                 continue;
@@ -349,16 +321,6 @@ impl HttpProvider {
             text: cleaned,
             usage: out.usage,
         })
-    }
-
-    /// Send one short translation, its words, wording and system prompt
-    /// drawn anew (see `crate::probe`), to keep a key's place or to try it.
-    /// Reported as `purpose`.
-    pub(crate) async fn probe(&self, purpose: &str) -> Result<(), TranslateError> {
-        let (system, user) = crate::probe::prompt();
-        self.exchange(purpose, &system, &user, &[], &|_| {})
-            .await
-            .map(|_| ())
     }
 
     async fn translate_many(

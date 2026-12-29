@@ -1,33 +1,25 @@
-//! Read only the selected API accounts. Never serialize a station or a response body.
+//! Import API accounts from ccauth, by what its own checks found. Nothing is
+//! sent to a site here. Never serialize a station.
 mod source;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
 
-use biwrite_engine::TranslateError;
-use biwrite_providers::{
-    DefaultPrompts, HttpProvider, NoObserver, ProviderConfig, key_fingerprint, key_tail,
-    light_config,
-};
+use biwrite_providers::{ProviderConfig, key_fingerprint, key_tail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::sync::watch;
 
-use crate::error::CommandError;
 use crate::secrets::{self, MAX_KEYS};
 use crate::settings::{AppSettings, ProviderEntry};
-use crate::settings_commands::{ask_test, new_provider_id};
+use crate::settings_commands::new_provider_id;
 use crate::state::Doc;
 use source::{Candidate, Data, Source};
 
 const REPO: &str = "https://github.com/qzkinhit/ccauth";
 const DOWNLOAD: &str = "https://github.com/qzkinhit/ccauth/releases/latest";
-/// Sites tested at the same time. The rows of one site are tested in turn.
-const SITES_AT_ONCE: usize = 6;
 const FAILED: &str = "failed";
 const STALE: &str = "stale";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -197,80 +189,6 @@ pub fn ccauth_cancel(state: Doc, token: String) {
     }
 }
 
-fn classify(error: CommandError) -> &'static str {
-    match error {
-        CommandError::Provider(TranslateError::RateLimited { .. }) => "rate",
-        CommandError::Provider(TranslateError::Server { .. }) => "server",
-        CommandError::Provider(TranslateError::Network(_)) => "network",
-        CommandError::Settings(_) => "timeout",
-        CommandError::Provider(TranslateError::Rejected { status, message }) => {
-            let lower = message.to_lowercase();
-            let has = |terms: &[&str]| terms.iter().any(|s| lower.contains(s));
-            let client_only = has(&[
-                "unauthorized client",
-                "unsupported client",
-                "client not allowed",
-                "only allows codex",
-                "official codex",
-                "official client",
-            ]) || has(&["仅支持", "仅允许", "只支持", "只允许"])
-                && has(&["客户端", "codex", "claude code"]);
-            if matches!(status, 400 | 401 | 403) && client_only {
-                "unsupported"
-            } else if status == 402 || has(&["quota", "balance", "credit", "余额", "额度"]) {
-                "quota"
-            } else if status == 404
-                || has(&[
-                    "model_not_found",
-                    "model not found",
-                    "does not exist",
-                    "模型不存在",
-                ])
-            {
-                "model"
-            } else if status == 401
-                || has(&[
-                    "invalid api",
-                    "invalid key",
-                    "invalid_api_key",
-                    "incorrect api",
-                    "密钥无效",
-                    "无效的令牌",
-                ])
-            {
-                "invalid"
-            } else {
-                "rejected"
-            }
-        }
-        _ => "rejected",
-    }
-}
-
-async fn check(row: &Candidate) -> &'static str {
-    if !row.enabled() {
-        return row.status;
-    }
-    let key = row.key.clone();
-    let Ok(model) = HttpProvider::new(
-        light_config(&row.config),
-        Arc::new(move || Ok(vec![key.clone()])),
-        Arc::new(DefaultPrompts),
-        Arc::new(NoObserver),
-    ) else {
-        return "rejected";
-    };
-    match ask_test(&model.single_attempt(), Duration::from_secs(90)).await {
-        Ok(answer) if !answer.answer.is_empty() => "passed",
-        Ok(_) => "rejected",
-        Err(error) => match classify(error) {
-            // ccauth got an answer with this key: the site is only full now.
-            "rate" if row.status == "available" => "passed",
-            reason => reason,
-        },
-    }
-}
-
 fn append(settings: &mut AppSettings, row: &Candidate) -> usize {
     if let Some(index) = settings
         .providers
@@ -286,7 +204,6 @@ fn append(settings: &mut AppSettings, row: &Candidate) -> usize {
         has_key: false,
         key_count: 0,
         key_names: Default::default(),
-        key_through: Default::default(),
         key_parts: 0,
         key_ignored: Default::default(),
     });
@@ -390,121 +307,49 @@ fn commit(state: &Doc, rows: &[Candidate], cancel: &watch::Receiver<bool>) -> Re
             return Err(failure);
         }
     }
-    for (id, _, _) in undo {
-        state.squeeze.keys_changed(&id);
-    }
     Ok(())
 }
 
+/// What became of a selected row: imported, or why it cannot be.
 #[derive(Clone, Serialize)]
-pub struct Progress {
+pub struct Outcome {
     id: usize,
     status: &'static str,
 }
 
-/// Test the rows `ids` of one site in turn, and send each outcome.
-async fn check_site(
-    rows: Arc<[Candidate]>,
-    ids: Vec<usize>,
-    slots: Arc<Semaphore>,
-    events: mpsc::UnboundedSender<Progress>,
-) {
-    let Ok(_slot) = slots.acquire().await else {
-        return;
-    };
-    let mut tested = BTreeMap::new();
-    for id in ids {
-        let row = &rows[id];
-        let identity = (
-            &row.config.base_url,
-            row.config.wire_label(),
-            &row.config.model,
-            &row.key,
-        );
-        let status = if !row.enabled() {
-            row.status
-        } else if let Some(&previous) = tested.get(&identity) {
-            previous
-        } else {
-            let _ = events.send(Progress {
-                id,
-                status: "testing",
-            });
-            let status = check(row).await;
-            tested.insert(identity, status);
-            status
-        };
-        let _ = events.send(Progress { id, status });
-    }
-}
-
-async fn run(
-    state: Doc,
-    session: Session,
-    ids: BTreeSet<usize>,
-    report: impl Fn(Progress),
-) -> Result<Vec<Progress>> {
+/// Save the rows `ids` as they are listed. No request goes out: whether a
+/// key works is for ccauth to check, or for the author with the test button.
+async fn import(state: Doc, session: Session, ids: BTreeSet<usize>) -> Result<Vec<Outcome>> {
     let _guard = IMPORT.lock().await;
-    let mut cancel = session.cancel.subscribe();
-    let data = tokio::task::spawn_blocking(move || session.source.load())
-        .await
-        .map_err(|_| FAILED)?;
-    if digest(&data) != session.digest || ids.iter().any(|&id| id >= data.rows.len()) {
-        return Err(STALE);
-    }
-    if *cancel.borrow() {
-        return Err("cancelled");
-    }
-    let rows: Arc<[Candidate]> = data.rows.into();
-    let mut hosts = BTreeMap::<&str, Vec<usize>>::new();
-    for &id in &ids {
-        hosts.entry(&rows[id].host).or_default().push(id);
-    }
-    let (send, mut events) = mpsc::unbounded_channel();
-    let slots = Arc::new(Semaphore::new(SITES_AT_ONCE));
-    // Dropped on return, which ends the requests still open.
-    let mut tasks = JoinSet::new();
-    for ids in hosts.into_values() {
-        tasks.spawn(check_site(rows.clone(), ids, slots.clone(), send.clone()));
-    }
-    drop(send);
-    let mut statuses = BTreeMap::new();
-    loop {
-        let event: Progress = tokio::select! {
-            _ = cancel.changed() => return Err("cancelled"),
-            event = events.recv() => match event {
-                Some(event) => event,
-                None => break,
-            },
-        };
-        if event.status != "testing" {
-            statuses.insert(event.id, event.status);
+    let cancel = session.cancel.subscribe();
+    tokio::task::spawn_blocking(move || {
+        let data = session.source.load();
+        if digest(&data) != session.digest || ids.iter().any(|&id| id >= data.rows.len()) {
+            return Err(STALE);
         }
-        report(event);
-    }
-    if statuses.len() != ids.len() {
-        return Err(FAILED);
-    }
-    let passed = statuses
-        .iter()
-        .filter(|(_, status)| **status == "passed")
-        .map(|(&id, _)| rows[id].clone())
-        .collect::<Vec<_>>();
-    let outcomes = statuses
-        .into_iter()
-        .map(|(id, status)| Progress {
-            id,
-            status: if status == "passed" {
-                "imported"
-            } else {
-                status
-            },
-        })
-        .collect();
-    tokio::task::spawn_blocking(move || commit(&state, &passed, &cancel))
-        .await
-        .map_err(|_| FAILED)??;
-    Ok(outcomes)
+        if *cancel.borrow() {
+            return Err("cancelled");
+        }
+        let chosen = ids
+            .iter()
+            .map(|&id| &data.rows[id])
+            .filter(|row| row.enabled())
+            .cloned()
+            .collect::<Vec<_>>();
+        commit(&state, &chosen, &cancel)?;
+        Ok(ids
+            .into_iter()
+            .map(|id| Outcome {
+                id,
+                status: match &data.rows[id] {
+                    row if row.enabled() => "imported",
+                    row => row.status,
+                },
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| FAILED)?
 }
 
 #[tauri::command]
@@ -512,8 +357,7 @@ pub async fn ccauth_import(
     state: Doc,
     token: String,
     ids: BTreeSet<usize>,
-    progress: tauri::ipc::Channel<Progress>,
-) -> Result<Vec<Progress>> {
+) -> Result<Vec<Outcome>> {
     let session = SESSIONS
         .lock()
         .map_err(|_| FAILED)?
@@ -521,8 +365,5 @@ pub async fn ccauth_import(
         .filter(|s| s.token == token)
         .cloned()
         .ok_or(STALE)?;
-    run(state, session, ids, |event| {
-        let _ = progress.send(event);
-    })
-    .await
+    import(state, session, ids).await
 }

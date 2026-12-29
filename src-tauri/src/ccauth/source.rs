@@ -64,6 +64,9 @@ struct ResultRow {
     reason: Option<String>,
     client: Option<String>,
     checked_at: Option<String>,
+    /// Left over from before the last daily check.
+    #[serde(skip)]
+    old: bool,
 }
 
 impl ResultRow {
@@ -95,6 +98,7 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
+    /// It can be imported, whether or not ccauth got an answer.
     pub fn enabled(&self) -> bool {
         matches!(self.status, "available" | "unknown" | "unavailable")
     }
@@ -140,10 +144,12 @@ fn read<T: DeserializeOwned>(root: &Path, file: &Path, budget: &mut u64) -> Opti
 impl Source {
     pub fn load(&self) -> Data {
         let mut data = self.read();
-        // ccauth checks its sites every day: what it found available is the
-        // list. Without a check, or with nothing available, every row stays.
+        // ccauth checks its sites every day. With something available, the
+        // rows that cannot be imported are left out; the ones it could not
+        // reach stay, for the author to choose. With nothing available,
+        // every row stays and says why.
         if data.rows.iter().any(|r| r.status == "available") {
-            data.rows.retain(|r| r.status == "available");
+            data.rows.retain(Candidate::enabled);
         }
         data.rows.sort_by_key(Candidate::rank);
         data
@@ -244,14 +250,10 @@ impl Source {
         let newest = newest.max();
         for item in probe.results {
             if let Item::Valid(mut row) = item {
-                // Left over from before the last daily check.
-                if row
+                row.old = row
                     .day()
                     .zip(newest)
-                    .is_some_and(|(day, last)| day + 1 < last)
-                {
-                    row.available = None;
-                }
+                    .is_some_and(|(day, last)| day + 1 < last);
                 if let Some(site) = sites.get_mut(&row.site)
                     && let Some(model) = row.model.clone().filter(|m| !m.is_empty())
                 {
@@ -351,7 +353,7 @@ fn candidate(
         base_url: format!("{}/v1", anthropic_base(base)),
         ..Default::default()
     };
-    let mut status = match result.map(|r| r.available) {
+    let mut status = match result.filter(|r| !r.old).map(|r| r.available) {
         None => "unknown",
         Some(Some(true)) => "available",
         Some(_) => "unavailable",

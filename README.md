@@ -96,10 +96,10 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 [ccauth](https://github.com/qzkinhit/ccauth) 是开源的接口账号管理工具，支持 macOS 和 Windows，可以集中保存各个站点的地址和密钥，并检测可用的模型。装好 ccauth 并添加站点后，BiWrite 可以一次导入多个接口。
 
 1. 从 [ccauth 的发布页](https://github.com/qzkinhit/ccauth/releases/latest)下载安装，在其中添加站点。
-2. 在 BiWrite 的**设置**中点「从 ccauth 导入」。列表只显示 ccauth 最近一次检测可用的模型，已经全部勾选，可以取消不需要的项。在 ccauth 中重新检测后，点「重新扫描」更新列表。
-3. 点「导入」。BiWrite 对勾选的每一项发一次真实请求，通过后导入。站点只是暂时繁忙时也会导入。
+2. 在 BiWrite 的**设置**中点「从 ccauth 导入」。ccauth 最近一次检测可用的模型排在前面，已经全部勾选，可以取消不需要的项。其余模型收在下方，展开后可以手动勾选。在 ccauth 中重新检测后，点「重新扫描」更新列表。
+3. 点「导入」。勾选的项直接保存，导入时不向站点发送请求。
 
-不支持 BiWrite 的站点不会列出，在 ccauth 中关闭了测活的站点也不列出。无效的密钥和额度不足的密钥不会导入，列表中写明原因。地址、接口类型和模型都相同的站点合并为一个接口，密钥进入同一个号池。已有的接口和当前的选择保持不变。没有安装 ccauth 时，也可以选择它的导出文件。
+不支持 BiWrite 的站点不会列出，在 ccauth 中关闭了测活的站点也不列出。BiWrite 不会自动检测接口，需要时在接口设置或密钥号池里点「测试」。地址、接口类型和模型都相同的站点合并为一个接口，密钥进入同一个号池。已有的接口和当前的选择保持不变。没有安装 ccauth 时，也可以选择它的导出文件。
 
 ![从 ccauth 导入接口](docs/images/zh/ccauth-import.jpg)
 
@@ -381,16 +381,16 @@ BiWrite imports several providers at once.
 
 1. Install ccauth from [its releases](https://github.com/qzkinhit/ccauth/releases/latest)
    and add your sites there.
-2. In BiWrite's **Settings**, click *Import from ccauth*. The list shows only the
-   models ccauth's last check found available, all selected. Clear the ones you
-   do not need. After a new check in ccauth, *Rescan* updates the list.
-3. Click *Import*. BiWrite sends one real request for each selected row and
-   imports the ones that pass. A site that is only busy at the moment is
-   imported too.
+2. In BiWrite's **Settings**, click *Import from ccauth*. The models
+   ccauth's last check found available come first, all selected. Clear the ones
+   you do not need. The other models are folded below, to be selected by hand.
+   After a new check in ccauth, *Rescan* updates the list.
+3. Click *Import*. The selected rows are saved as they are, and no request goes
+   to a site.
 
 Sites that do not support BiWrite are not listed, nor are sites whose model
-checks are turned off in ccauth. Invalid keys and keys without quota are not
-imported, and the row gives the reason. Sites with the same address, API
+checks are turned off in ccauth. BiWrite does not test providers by itself. Use
+the *Test* button of a provider or of a key when you want to. Sites with the same address, API
 type and model become one provider with their keys in one pool. Your existing
 providers and current choices stay as they are. Without ccauth on this
 computer, a file exported from it can be chosen instead.

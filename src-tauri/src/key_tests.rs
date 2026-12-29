@@ -73,7 +73,6 @@ async fn added_keys_leave_requests_in_flight_alone() {
             has_key: true,
             key_count: 1,
             key_names: Default::default(),
-            key_through: Default::default(),
             key_parts: 0,
             key_ignored: Default::default(),
         });
@@ -154,7 +153,6 @@ async fn a_provider_built_for_another_host_is_not_reused() {
             has_key: true,
             key_count: 1,
             key_names: Default::default(),
-            key_through: Default::default(),
             key_parts: 0,
             key_ignored: Default::default(),
         });
@@ -216,7 +214,6 @@ async fn an_assistant_provider_built_across_a_key_change_is_not_kept() {
             has_key: true,
             key_count: 1,
             key_names: Default::default(),
-            key_through: Default::default(),
             key_parts: 0,
             key_ignored: Default::default(),
         });
@@ -280,7 +277,6 @@ fn pool_state(dir: &std::path::Path, keys: &[&str]) -> tauri::App<tauri::test::M
         has_key: true,
         key_count: keys.len(),
         key_names: Default::default(),
-        key_through: Default::default(),
         key_parts: parts,
         key_ignored: Default::default(),
     });
@@ -288,8 +284,8 @@ fn pool_state(dir: &std::path::Path, keys: &[&str]) -> tauri::App<tauri::test::M
     app
 }
 
-/// A key that never got through gives way to a new key of the same
-/// account: in its place, with its name, and without the old key's record.
+/// A key gives way to a new key of the same account: in its place, with its
+/// name.
 #[tokio::test]
 async fn a_key_is_replaced_in_its_place_with_its_name() {
     use biwrite_providers::{key_fingerprint, key_tail};
@@ -307,12 +303,6 @@ async fn a_key_is_replaced_in_its_place_with_its_name() {
         entry
             .key_names
             .insert(key_fingerprint(KEY_B), "main".into());
-        entry
-            .key_through
-            .insert(key_fingerprint(KEY_A), 1_700_000_000_000);
-        entry
-            .key_through
-            .insert(key_fingerprint(KEY_B), 1_600_000_000_000);
     }
     replace_api_key(
         state.clone(),
@@ -339,13 +329,9 @@ async fn a_key_is_replaced_in_its_place_with_its_name() {
             Some("main")
         );
         assert!(!entry.key_names.contains_key(&key_fingerprint(KEY_B)));
-        assert!(!entry.key_through.contains_key(&key_fingerprint(KEY_B)));
-        assert!(entry.key_through.contains_key(&key_fingerprint(KEY_A)));
     }
-    // The list shows which keys never got through.
     let list = list_api_keys(state.clone(), "p-1".into()).await.unwrap();
-    assert_eq!(list[0].last_through, Some(1_700_000_000_000));
-    assert_eq!(list[1].last_through, None);
+    assert_eq!(list[0].name, "lab");
     assert_eq!(list[1].name, "main");
 
     // Refused: a key the pool has, a key that is no longer there, two keys.
@@ -400,85 +386,68 @@ async fn a_key_is_replaced_in_its_place_with_its_name() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The keys kept alive are noted in the settings (fingerprints, never the
-/// keys), and forgotten there once keeping alive is turned off.
-#[tokio::test]
-async fn keys_kept_alive_are_noted_for_a_restart() {
-    use biwrite_providers::key_fingerprint;
-    use tauri::Manager;
-    let dir = std::env::temp_dir().join(format!("biwrite-kept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let app = pool_state(&dir, &[KEY_A, KEY_B]);
-    let state = app.state::<Doc>().inner().clone();
-    let entry = state.settings().provider("p-1").cloned().unwrap();
-    let board = state.squeeze.board_for(&entry).unwrap();
-    board.allow_crowding();
-    board.note_turned_away();
-    board.note_turned_away();
-    board.answered(&key_fingerprint(KEY_A));
-    state.squeeze.set_forever(true);
-    // The keeper keeps the key through.
-    assert!(
-        state
-            .squeeze
-            .dropped_keys(std::slice::from_ref(&entry))
-            .is_empty()
-    );
-    crate::squeeze_commands::record_through(&state);
-    assert_eq!(
-        state.settings().kept_keys.as_ref().unwrap()["p-1"],
-        [key_fingerprint(KEY_A)]
-    );
-    let file = std::fs::read_to_string(&state.paths.settings).unwrap();
-    assert!(file.contains("keptKeys"));
-    assert!(!file.contains(KEY_A));
-    // Keeping alive turned off: nothing to squeeze back in after a restart.
-    state.squeeze.keep_alive_off();
-    crate::squeeze_commands::record_through(&state);
-    assert_eq!(
-        state.settings().kept_keys,
-        Some(Default::default()),
-        "noted as none, not as unknown"
-    );
-    std::fs::remove_dir_all(&dir).ok();
+/// A server that turns every request away. Counts connections.
+async fn full_server() -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut bytes = [0; 4096];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut bytes).await {
+                        Ok(n) if n > 0 => request.extend_from_slice(&bytes[..n]),
+                        _ => return,
+                    }
+                }
+                let _ = socket
+                    .write_all(b"HTTP/1.1 500 full\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
+                    .await;
+            });
+        }
+    });
+    (base, count)
 }
 
-/// Keys answered by a relay that turns keys away are noted with the time,
-/// once an hour at most, so the pool shows the ones that never got through.
+/// Requests go out for a paragraph, for the assistant or for a test the
+/// author asks for. A pool in use sends nothing by itself, also after a key
+/// was turned away, with settings of a version that did.
 #[tokio::test]
-async fn keys_that_got_through_are_noted() {
+async fn a_pool_sends_nothing_by_itself() {
     use biwrite_providers::key_fingerprint;
     use tauri::Manager;
-    let dir = std::env::temp_dir().join(format!("biwrite-noted-{}", std::process::id()));
+
+    use crate::settings_commands::test_api_key;
+    let dir = std::env::temp_dir().join(format!("biwrite-quiet-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let app = pool_state(&dir, &[KEY_A, KEY_B]);
+    let app = pool_state(&dir, &[KEY_A, KEY_B, KEY_C]);
     let state = app.state::<Doc>().inner().clone();
-    let entry = state.settings().provider("p-1").cloned().unwrap();
-    let board = state
-        .squeeze
-        .board_for(&entry)
-        .expect("a pool of two keys has a board");
-    board.answered(&key_fingerprint(KEY_A));
-    crate::squeeze_commands::record_through(&state);
-    let noted = state
-        .settings()
-        .provider("p-1")
-        .unwrap()
-        .key_through
-        .clone();
-    assert_eq!(noted.len(), 1);
-    let first = noted[&key_fingerprint(KEY_A)];
-    assert!(first > 1_700_000_000_000);
-    // Answered again soon after: the note stays as it was.
-    board.answered(&key_fingerprint(KEY_A));
-    crate::squeeze_commands::record_through(&state);
-    assert_eq!(
-        state.settings().provider("p-1").unwrap().key_through[&key_fingerprint(KEY_A)],
-        first
-    );
-    // The settings file holds it, never the key.
-    let file = std::fs::read_to_string(&state.paths.settings).unwrap();
-    assert!(file.contains(&key_fingerprint(KEY_A)));
-    assert!(!file.contains(KEY_A));
+    let (base, connections) = full_server().await;
+    {
+        let mut s = state.settings();
+        s.provider_mut("p-1").unwrap().config.base_url = base;
+        s.active_provider = "p-1".into();
+        s.assistant_provider = "p-1".into();
+        let mut old = serde_json::to_value(&*s).unwrap();
+        old["keepAlive"] = true.into();
+        old["keepAliveForever"] = true.into();
+        old["keepAliveMinutes"] = 1.into();
+        *s = serde_json::from_value(old).unwrap();
+    }
+    state.apply_active_provider().unwrap();
+    state.assistant_model().unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(connections.load(Ordering::SeqCst), 0, "sent at the start");
+    // One request for the test of one key, whatever comes back.
+    let test = test_api_key(state.clone(), "p-1".into(), key_fingerprint(KEY_B)).await;
+    assert!(test.is_err());
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "sent after the test");
     std::fs::remove_dir_all(&dir).ok();
 }

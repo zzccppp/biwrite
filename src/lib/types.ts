@@ -185,8 +185,6 @@ export interface ProviderView extends ProviderConfig {
   keyNames: Record<string, string>;
   builtin: boolean;
   needsKey: boolean;
-  /** Getting through applies: a crowded relay, or several keys. */
-  squeezable: boolean;
 }
 
 export interface Preset {
@@ -239,24 +237,8 @@ export interface SettingsView {
   checkUpdates: boolean;
   /** Closing the window hides BiWrite in the tray. */
   closeToTray: boolean;
-  /** Keys that got through to a relay that turns keys away are kept alive. */
-  keepAlive: boolean;
-  /** Kept alive however long the author is away (else 30 minutes). */
-  keepAliveForever: boolean;
-  /** Automatically queue retryable failed keep-alives, including after reaching the target. */
-  keepAliveRejoin: boolean;
-  /** Consecutive failed keep-alives before a key's background requests stop. */
-  keepAliveFailureLimit: number;
   /** API keys in a local file only this account reads (no keychain prompt), else in the keychain. */
   keysInFile: boolean;
-  /** Mean minutes between two keep-alives of a key. */
-  keepAliveMinutes: number;
-  /** Mean seconds between two tries of a key in a squeeze. */
-  squeezeSeconds: number;
-  /** A squeeze stops once this many keys got through. */
-  squeezeEnough: number;
-  /** The reasoning effort of the tries of a squeeze and of keep-alives. */
-  squeezeEffort: Effort;
   /** Accept and Revert go through the model and a build (LaTeX). */
   assistedApply: boolean;
   /** This build's version. */
@@ -313,31 +295,8 @@ export interface KeyEntry {
   state: "ready" | "cooling" | "rejected" | "idle";
   inFlight: number;
   detail: string | null;
-  /** When a relay that turns keys away last answered it (Unix ms); null: never. */
-  lastThrough: number | null;
   /** Set aside by the author: no request uses it. */
   ignored?: boolean;
-}
-
-/** One key of a provider getting through to a crowded relay. */
-export interface SqueezeKey {
-  fingerprint: string;
-  /** When it got through (Unix ms), while it counts as through. */
-  throughSince: number | null;
-  /** When it was last answered (Unix ms). */
-  lastOk: number | null;
-  /** When its latest keep-alive was answered (Unix ms), since it got through. */
-  keptAt: number | null;
-  /** Its latest keep-alive failed, and it is tried again shortly. */
-  keepRetrying: boolean;
-  keepAliveFailures: number;
-  /** Background requests stopped after consecutive keep-alive failures. */
-  backgroundStopped: boolean;
-  stopReason: string | null;
-  tries: number;
-  trying: boolean;
-  refused: boolean;
-  lastError: string | null;
 }
 
 /** A paragraph and its sentences (offsets in the editor's text). */
@@ -362,33 +321,6 @@ export interface SentenceMark extends SentencePick {
   id: number;
   tick: number;
 }
-
-export interface SqueezeView {
-  running: boolean;
-  /** The relay turned keys away lately, so keys that got through go first. */
-  crowded: boolean;
-  started: number | null;
-  keys: SqueezeKey[];
-}
-
-export type SqueezeChange =
-  | { kind: "started" }
-  | { kind: "tried" }
-  | { kind: "through"; number: number }
-  | { kind: "ended"; allThrough: boolean }
-  | { kind: "keyStopped"; number: number; fingerprint: string; failures: number; reason: string; rejoined: boolean }
-  /** A round of keeping keys alive went by. */
-  | { kind: "kept" };
-
-export type SqueezeEvent = SqueezeChange & {
-  providerId: string;
-  providerName: string;
-  running: boolean;
-  through: number;
-  total: number;
-  /** Keeping alive is on and the relay turned keys away: the keys through are kept alive. */
-  keeping: boolean;
-};
 
 // ── Request log ──────────────────────────────────────────────────────
 

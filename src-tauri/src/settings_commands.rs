@@ -32,8 +32,7 @@ pub struct TestAnswer {
 /// Longest answer a test shows, in characters.
 const TEST_ANSWER_CHARS: usize = 400;
 
-/// Ask `model` one of the small tasks of a keep-alive (a different one each
-/// time) and give the question with its answer.
+/// Ask `model` a small question (a different one each time) and give the question with its answer.
 pub(crate) async fn ask_test(model: &dyn ChatModel, wait: Duration) -> CommandResult<TestAnswer> {
     let (system, question) = biwrite_providers::test_question();
     let request = ChatRequest {
@@ -128,7 +127,6 @@ pub async fn save_provider(
                 has_key: false,
                 key_count: 0,
                 key_names: Default::default(),
-                key_through: Default::default(),
                 key_parts: 0,
                 key_ignored: Default::default(),
             }),
@@ -138,13 +136,6 @@ pub async fn save_provider(
         s.active_provider == id
     };
     state.invalidate_assistant();
-    // Moved to another host, model or API, or no longer squeezable: its
-    // squeeze stops.
-    let saved = state.settings().provider(&id).cloned();
-    if let Some(entry) = saved {
-        state.squeeze.board_for(&entry);
-    }
-    crate::squeeze_commands::record_through(&state);
     if is_active {
         state.apply_active_provider()?;
     }
@@ -166,7 +157,6 @@ pub async fn delete_provider(state: Doc, id: String) -> CommandResult<SettingsVi
     let was_active = {
         let mut s = state.settings();
         s.providers.retain(|p| p.config.id != id);
-        state.squeeze.forget(&id);
         let was_active = s.active_provider == id;
         if was_active {
             s.active_provider = MOCK_ID.to_owned();
@@ -177,7 +167,6 @@ pub async fn delete_provider(state: Doc, id: String) -> CommandResult<SettingsVi
         state.persist(&s)?;
         was_active
     };
-    crate::squeeze_commands::record_through(&state);
     state.invalidate_assistant();
     if was_active {
         state.apply_active_provider()?;
@@ -225,7 +214,6 @@ pub async fn set_api_key(state: Doc, id: String, key: String) -> CommandResult<S
         let mut s = state.settings();
         if let Some(entry) = s.provider_mut(&id) {
             entry.key_names.clear();
-            entry.key_through.clear();
             entry.key_ignored.retain(|k| fingerprints.contains(k));
         }
     }
@@ -271,9 +259,6 @@ pub async fn add_api_keys(state: Doc, id: String, keys: String) -> CommandResult
         }
         state.persist(&s)?;
     }
-    // The squeeze tries the keys it read when it started.
-    state.squeeze.keys_changed(&id);
-    crate::squeeze_commands::record_through(&state);
     // Added keys: requests in flight go on.
     state.reload_keys(&id)?;
     Ok(state.settings_view())
@@ -380,9 +365,6 @@ pub struct KeyEntryView {
     pub state: String,
     pub in_flight: u32,
     pub detail: Option<String>,
-    /// When a relay that turns keys away last answered it (Unix
-    /// milliseconds); none when it never got through.
-    pub last_through: Option<u64>,
     /// Set aside by the author: no request uses it.
     pub ignored: bool,
 }
@@ -391,12 +373,11 @@ pub struct KeyEntryView {
 /// keychain, so it is only called when the key manager opens.
 #[tauri::command]
 pub async fn list_api_keys(state: Doc, id: String) -> CommandResult<Vec<KeyEntryView>> {
-    let (names, through, pool, ignored) = {
+    let (names, pool, ignored) = {
         let s = state.settings();
         let entry = s.provider(&id).ok_or_else(|| not_found(&id))?;
         (
             entry.key_names.clone(),
-            entry.key_through.clone(),
             entry.vouched(),
             entry.key_ignored.clone(),
         )
@@ -418,7 +399,6 @@ pub async fn list_api_keys(state: Doc, id: String) -> CommandResult<Vec<KeyEntry
                 state: status.map_or("idle", |s| s.state).to_owned(),
                 in_flight: status.map_or(0, |s| s.in_flight),
                 detail: status.and_then(|s| s.detail.clone()),
-                last_through: through.get(&fingerprint).copied(),
                 ignored: ignored.contains(&fingerprint),
                 fingerprint,
             }
@@ -427,8 +407,7 @@ pub async fn list_api_keys(state: Doc, id: String) -> CommandResult<Vec<KeyEntry
 }
 
 /// Put `key` in place of key `number` of the pool (whose tail is `tail`):
-/// a new key for the same account. It keeps the old one's name and place;
-/// it has not got through yet.
+/// a new key for the same account. It keeps the old one's name and place.
 #[tauri::command]
 pub async fn replace_api_key(
     state: Doc,
@@ -475,7 +454,6 @@ pub async fn replace_api_key(
     let fresh = key_fingerprint(&new.key);
     if let Some(entry) = state.settings().provider_mut(&id) {
         let name = entry.key_names.remove(&old);
-        entry.key_through.remove(&old);
         entry.key_ignored.remove(&old);
         match new_name.or(name) {
             Some(name) => {
@@ -538,8 +516,6 @@ pub async fn test_api_key(
         state.prompts(),
         state.request_log.clone(),
     )?;
-    // A key that answers got through.
-    state.squeeze.join(&entry, &provider);
     ask_test(provider.as_ref(), Duration::from_secs(120)).await
 }
 
@@ -627,7 +603,7 @@ pub async fn set_check_updates(state: Doc, on: bool) -> CommandResult<SettingsVi
 }
 
 /// Set key `fingerprint` of provider `id` aside (`ignored`), or take it
-/// back: a key set aside takes no request, squeeze or keep-alive.
+/// back: a key set aside takes no request.
 #[tauri::command]
 pub async fn set_key_ignored(
     state: Doc,
@@ -641,7 +617,7 @@ pub async fn set_key_ignored(
         let mut updated = s.clone();
         let entry = updated.provider_mut(&id).ok_or_else(|| not_found(&id))?;
         let changed = if ignored {
-            entry.key_ignored.insert(fingerprint.clone())
+            entry.key_ignored.insert(fingerprint)
         } else {
             entry.key_ignored.remove(&fingerprint)
         };
@@ -653,75 +629,11 @@ pub async fn set_key_ignored(
         *s = updated;
         s.active_provider == id
     };
-    if ignored {
-        state.squeeze.set_aside(&id, &fingerprint);
-    } else {
-        state.squeeze.take_back(&id);
-    }
-    crate::squeeze_commands::record_through(&state);
     // Providers read their keys again, without the ones set aside.
     state.invalidate_assistant();
     if is_active {
         state.apply_active_provider()?;
     }
-    Ok(state.settings_view())
-}
-
-/// The mean minutes between two keep-alives of a key, and seconds between
-/// two tries of a key in a squeeze.
-#[tauri::command]
-pub async fn set_pacing(
-    state: Doc,
-    keep_alive_minutes: f64,
-    squeeze_seconds: f64,
-    squeeze_enough: usize,
-) -> CommandResult<SettingsView> {
-    let (keep, pace, enough) = (
-        keep_alive_minutes.clamp(1.0, 30.0),
-        squeeze_seconds.clamp(1.0, 120.0),
-        squeeze_enough.clamp(1, crate::settings::MAX_SQUEEZE_ENOUGH),
-    );
-    {
-        let mut s = state.settings();
-        s.keep_alive_minutes = keep;
-        s.squeeze_seconds = pace;
-        s.squeeze_enough = enough;
-        state.persist(&s)?;
-    }
-    state.squeeze.set_means(keep, pace);
-    state.squeeze.set_enough(enough);
-    Ok(state.settings_view())
-}
-
-/// The reasoning effort of the tries of a squeeze and of keep-alives.
-#[tauri::command]
-pub async fn set_squeeze_effort(
-    state: Doc,
-    effort: biwrite_providers::Effort,
-) -> CommandResult<SettingsView> {
-    {
-        let mut s = state.settings();
-        s.squeeze_effort = effort;
-        state.persist(&s)?;
-    }
-    state.squeeze.set_effort(effort);
-    Ok(state.settings_view())
-}
-
-/// Keep the keys that got through to a crowded relay alive, or not.
-#[tauri::command]
-pub async fn set_keep_alive(
-    app: tauri::AppHandle,
-    state: Doc,
-    on: bool,
-) -> CommandResult<SettingsView> {
-    let _keys = state.keys_lock.lock().await;
-    {
-        let mut s = state.settings();
-        s.keep_alive = on;
-        state.persist(&s)?;
-    }
-    crate::squeeze_commands::keep_alive_changed(&app, on);
     Ok(state.settings_view())
 }
 
@@ -743,62 +655,6 @@ pub async fn set_keys_in_file(state: Doc, on: bool) -> CommandResult<SettingsVie
         s.keys_in_file = on;
         state.persist(&s)?;
     }
-    Ok(state.settings_view())
-}
-
-/// Keep the keys alive however long the author is away, or only within
-/// half an hour of their last use.
-#[tauri::command]
-pub async fn set_keep_alive_forever(
-    app: tauri::AppHandle,
-    state: Doc,
-    on: bool,
-) -> CommandResult<SettingsView> {
-    let keeping = {
-        let mut s = state.settings();
-        s.keep_alive_forever = on;
-        state.persist(&s)?;
-        s.keep_alive
-    };
-    state.squeeze.set_forever(on);
-    crate::squeeze_commands::keep_alive_changed(&app, keeping);
-    Ok(state.settings_view())
-}
-
-fn update_keep_alive_rejoin(state: &AppState, on: bool) -> CommandResult<()> {
-    let mut settings = state.settings();
-    let mut updated = settings.clone();
-    updated.keep_alive_rejoin = on;
-    state.persist(&updated)?;
-    *settings = updated;
-    state.squeeze.set_rejoin_failed(on);
-    Ok(())
-}
-
-/// Failed keep-alives may be queued again, including after a completed run.
-#[tauri::command]
-pub async fn set_keep_alive_rejoin(state: Doc, on: bool) -> CommandResult<SettingsView> {
-    let _keys = state.keys_lock.lock().await;
-    update_keep_alive_rejoin(&state, on)?;
-    Ok(state.settings_view())
-}
-
-/// Persist the limit before applying it to existing background tasks.
-fn update_keep_alive_failure_limit(state: &AppState, limit: u32) -> CommandResult<()> {
-    let limit = limit.clamp(1, crate::settings::MAX_KEEP_ALIVE_FAILURE_LIMIT);
-    let mut settings = state.settings();
-    let mut updated = settings.clone();
-    updated.keep_alive_failure_limit = limit;
-    state.persist(&updated)?;
-    *settings = updated;
-    state.squeeze.set_keep_alive_failure_limit(limit);
-    Ok(())
-}
-
-/// Change the consecutive failure limit without restarting background work.
-#[tauri::command]
-pub async fn set_keep_alive_failure_limit(state: Doc, limit: u32) -> CommandResult<SettingsView> {
-    update_keep_alive_failure_limit(&state, limit)?;
     Ok(state.settings_view())
 }
 
@@ -855,7 +711,6 @@ pub async fn remove_api_key(
     let (count, parts, fingerprint) = count;
     if let Some(entry) = state.settings().provider_mut(&id) {
         entry.key_names.remove(&fingerprint);
-        entry.key_through.remove(&fingerprint);
         entry.key_ignored.remove(&fingerprint);
     }
     update_key_count(&state, &id, count, parts)
@@ -887,8 +742,6 @@ fn update_key_count(
     count: usize,
     parts: usize,
 ) -> CommandResult<SettingsView> {
-    // The squeeze tries the keys it read when it started.
-    state.squeeze.keys_changed(id);
     let is_active = {
         let mut s = state.settings();
         if !s.set_key_count(id, count, parts) {
@@ -897,7 +750,6 @@ fn update_key_count(
         state.persist(&s)?;
         s.active_provider == id
     };
-    crate::squeeze_commands::record_through(state);
     // Fresh providers read the new keys.
     state.invalidate_assistant();
     if is_active {
@@ -982,7 +834,6 @@ pub async fn test_provider(state: Doc, id: String) -> CommandResult<TestAnswer> 
         state.prompts(),
         state.request_log.clone(),
     )?;
-    state.squeeze.join(&entry, &provider);
     ask_test(provider.as_ref(), Duration::from_secs(90)).await
 }
 
@@ -1138,62 +989,6 @@ mod tests {
     use super::*;
     use crate::settings::same_destination;
 
-    #[tokio::test]
-    async fn rejoin_setting_changes_only_after_a_successful_save() {
-        let dir = std::env::temp_dir().join(format!("biwrite-rejoin-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = crate::pair_tests::app_state(&dir);
-        std::fs::create_dir(&state.paths.settings).unwrap();
-        assert!(update_keep_alive_rejoin(&state, true).is_err());
-        assert!(!state.settings_view().keep_alive_rejoin);
-        std::fs::remove_dir(&state.paths.settings).unwrap();
-        update_keep_alive_rejoin(&state, true).unwrap();
-        assert!(state.settings_view().keep_alive_rejoin);
-        assert!(crate::settings::load(&state.paths.settings).keep_alive_rejoin);
-        std::fs::remove_file(&state.paths.settings).unwrap();
-        std::fs::create_dir(&state.paths.settings).unwrap();
-        assert!(update_keep_alive_rejoin(&state, false).is_err());
-        assert!(state.settings_view().keep_alive_rejoin);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn keep_alive_limit_is_applied_only_when_saved_successfully() {
-        let dir =
-            std::env::temp_dir().join(format!("biwrite-keep-limit-command-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = crate::pair_tests::app_state(&dir);
-        let mut entry = state.settings().active().clone();
-        entry.config.id = "p-pool".into();
-        entry.config.kind = ProviderKind::OpenaiCompatible;
-        entry.config.base_url = "https://api.example.com/v1".into();
-        entry.config.max_retries = Some(5);
-        entry.key_count = 3;
-        let board = state.squeeze.board_for(&entry).unwrap();
-        board.restore_stopped("fp-a", 10, "server unavailable");
-        update_keep_alive_failure_limit(&state, 30).unwrap();
-        assert_eq!(state.settings_view().keep_alive_failure_limit, 30);
-        assert_eq!(
-            crate::settings::load(&state.paths.settings).keep_alive_failure_limit,
-            30
-        );
-        assert_eq!(board.keep_alive_failure_limit(), 30);
-        assert!(board.background_stopped("fp-a"));
-        // Force a failed atomic save without touching the user's settings.
-        std::fs::remove_file(&state.paths.settings).unwrap();
-        std::fs::create_dir(&state.paths.settings).unwrap();
-        assert!(update_keep_alive_failure_limit(&state, 50).is_err());
-        assert_eq!(state.settings_view().keep_alive_failure_limit, 30);
-        assert_eq!(board.keep_alive_failure_limit(), 30);
-        std::fs::remove_dir(&state.paths.settings).unwrap();
-        for (input, expected) in [(0, 1), (1001, 1000)] {
-            update_keep_alive_failure_limit(&state, input).unwrap();
-            assert_eq!(state.settings_view().keep_alive_failure_limit, expected);
-            assert_eq!(board.keep_alive_failure_limit(), expected);
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     /// Answers every request with its own question, said twice and padded.
     struct Echo;
 
@@ -1269,7 +1064,6 @@ mod tests {
                 has_key: false,
                 key_count: 0,
                 key_names: Default::default(),
-                key_through: Default::default(),
                 key_parts: 0,
                 key_ignored: Default::default(),
             });
@@ -1429,7 +1223,6 @@ mod tests {
                 has_key: true,
                 key_count: 2,
                 key_names: Default::default(),
-                key_through: Default::default(),
                 key_parts: parts,
                 key_ignored: ignored,
             });

@@ -25,7 +25,6 @@ use crate::secrets::SecretStore;
 use crate::settings::{AppSettings, Paths};
 use crate::sink::TauriSink;
 use crate::skills::SkillStore;
-use crate::squeeze_commands::SqueezeState;
 use crate::updater::UpdateState;
 
 /// An HTTP provider in use, with the id of its settings entry.
@@ -102,8 +101,6 @@ pub struct AppState {
     /// and the template folders, which all windows share.
     pub(crate) latex_base: LatexState,
     pub updates: UpdateState,
-    /// Keys that got through to crowded relays, and squeezes running.
-    pub squeeze: SqueezeState,
     /// The author's own papers and icons for the skill.
     pub materials: crate::materials::Materials,
     /// Whole-project background LaTeX translation jobs (keyed by project dir).
@@ -134,8 +131,6 @@ impl AppState {
             .parent()
             .map(|d| d.join("materials"))
             .unwrap_or_default();
-        let squeeze = SqueezeState::default();
-        squeeze.set_keep_alive_failure_limit(settings.keep_alive_failure_limit);
         Self {
             cache,
             settings: Mutex::new(settings),
@@ -150,7 +145,6 @@ impl AppState {
             skills,
             latex_base: latex,
             updates: UpdateState::default(),
-            squeeze,
             materials: crate::materials::Materials::new(materials),
             project_translate: crate::project_translate::ProjectTranslateManager::default(),
             documents: Mutex::new(HashMap::new()),

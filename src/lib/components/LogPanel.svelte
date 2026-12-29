@@ -90,7 +90,6 @@
     edit: "log.purpose.edit",
     ask: "log.purpose.ask",
     figure: "log.purpose.figure",
-    "keep-alive": "log.purpose.keepAlive",
     mirror: "log.purpose.mirror",
     write: "log.purpose.write",
     fix: "log.purpose.fix",

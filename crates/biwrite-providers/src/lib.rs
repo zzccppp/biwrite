@@ -23,7 +23,6 @@ mod openai;
 mod probe;
 mod provider;
 mod responses;
-mod squeeze;
 
 pub mod clean;
 pub mod config;
@@ -47,12 +46,7 @@ pub use observe::{
 };
 pub use probe::{light_config, test_question};
 pub use prompt::{DefaultPrompts, PromptFiles, PromptSource};
-pub use provider::{HttpProvider, KEEP_ALIVE, TRANSLATE};
-pub use squeeze::{
-    CROWDED_AFTER, ChangeFn, DEFAULT_KEEP_ALIVE_FAILURE_LIMIT, DROP_AFTER, KEEP_ALIVE_AFTER,
-    KEEP_ALIVE_FOR, KeyProgress, PingOutcome, STALE_AFTER, Squeeze, SqueezeBoard, SqueezeChange,
-    ThroughView, jitter, ping, ping_checked,
-};
+pub use provider::{HttpProvider, TRANSLATE};
 
 /// Build the translator for a (validated) provider configuration, without a
 /// request log.

@@ -153,7 +153,6 @@ mod tests {
             has_key: true,
             key_count: 1,
             key_names: Default::default(),
-            key_through: Default::default(),
             key_parts: 0,
             key_ignored: Default::default(),
         });

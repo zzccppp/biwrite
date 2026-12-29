@@ -2,13 +2,12 @@
 // The webview only ever sends document text and receives segment data;
 // file paths are chosen in native dialogs on the Rust side.
 
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { Exhibit, ExhibitAsk } from "./exhibit";
 import type { GlossaryQuestion } from "./glossaryClose";
 import type {
-  Effort,
   TestAnswer,
   PaperView,
   MissingImage,
@@ -61,8 +60,6 @@ import type {
   MaterialEntry,
   MaterialsView,
   Snapshot,
-  SqueezeEvent,
-  SqueezeView,
   SyncHit,
   TemplateView,
   TexStatus,
@@ -151,23 +148,19 @@ export const glossaryIpc = {
 };
 
 /** Settings commands. API keys only ever travel *to* Rust (write-only). */
-export type CcStatus = "available" | "unknown" | "unavailable" | "missing" | "unsupported" | "invalid" | "quota" | "model" | "rate" | "server" | "network" | "timeout" | "rejected" | "testing" | "passed" | "imported";
-export type CcProgress = { id: number; status: CcStatus };
+export type CcStatus = "available" | "unknown" | "unavailable" | "untested" | "missing" | "unsupported" | "imported";
+export type CcOutcome = { id: number; status: CcStatus };
 export type CcScan = {
   token: string;
   found: boolean;
   skipped: number;
-  rows: (CcProgress & { site: string; host: string; model: string; kind: string; keyTail: string; imported: boolean; reason: string })[];
+  rows: (CcOutcome & { site: string; host: string; model: string; kind: string; keyTail: string; imported: boolean; reason: string })[];
 };
 export const ccauth = {
   link: (kind: "repo" | "download") => invoke<void>("ccauth_link", { kind }),
   scan: (file: boolean) => invoke<CcScan | null>("ccauth_scan", { export: file }),
   cancel: (token: string) => invoke<void>("ccauth_cancel", { token }),
-  import: (token: string, ids: number[], update: (event: CcProgress) => void) => {
-    const progress = new Channel<CcProgress>();
-    progress.onmessage = update;
-    return invoke<CcProgress[]>("ccauth_import", { token, ids, progress });
-  },
+  import: (token: string, ids: number[]) => invoke<CcOutcome[]>("ccauth_import", { token, ids }),
 };
 
 export const settingsIpc = {
@@ -190,14 +183,6 @@ export const settingsIpc = {
   replaceKey: (id: string, number: number, tail: string, key: string) =>
     invoke<SettingsView>("replace_api_key", { id, number, tail, key }),
   testKey: (id: string, fingerprint: string) => invoke<TestAnswer>("test_api_key", { id, fingerprint }),
-  squeezeStatus: (id: string) => invoke<SqueezeView>("squeeze_status", { id }),
-  squeezeStart: (id: string) => invoke<SqueezeView>("squeeze_start", { id }),
-  squeezeStop: (id: string) => invoke<SqueezeView>("squeeze_stop", { id }),
-  squeezeResumeKey: (id: string, fingerprint: string) => invoke<SqueezeView>("squeeze_resume_key", { id, fingerprint }),
-  setKeepAlive: (on: boolean) => invoke<SettingsView>("set_keep_alive", { on }),
-  setKeepAliveForever: (on: boolean) => invoke<SettingsView>("set_keep_alive_forever", { on }),
-  setKeepAliveRejoin: (on: boolean) => invoke<SettingsView>("set_keep_alive_rejoin", { on }),
-  setKeepAliveFailureLimit: (limit: number) => invoke<SettingsView>("set_keep_alive_failure_limit", { limit }),
   /** Accept and Revert with the model's help and a build (LaTeX), or as they are. */
   setAssistedApply: (on: boolean) => invoke<SettingsView>("set_assisted_apply", { on }),
   setBatchSize: (size: number) => invoke<SettingsView>("set_batch_size", { size }),
@@ -209,9 +194,6 @@ export const settingsIpc = {
   setKeyIgnored: (id: string, fingerprint: string, ignored: boolean) =>
     invoke<SettingsView>("set_key_ignored", { id, fingerprint, ignored }),
   copyApiKey: (id: string, fingerprint: string) => invoke<void>("copy_api_key", { id, fingerprint }),
-  setSqueezeEffort: (effort: Effort) => invoke<SettingsView>("set_squeeze_effort", { effort }),
-  setPacing: (keepAliveMinutes: number, squeezeSeconds: number, squeezeEnough: number) =>
-    invoke<SettingsView>("set_pacing", { keepAliveMinutes, squeezeSeconds, squeezeEnough }),
   /** Save the pool (names and keys) to a file picked in Rust. */
   exportKeys: (id: string) => invoke<string | null>("export_api_keys", { id }),
   importKeys: (id: string) => invoke<SettingsView | null>("import_api_keys", { id }),
@@ -393,7 +375,6 @@ export interface EngineEvents {
   onRequest(record: RequestRecord): void;
   onAssist(event: AssistEvent): void;
   onFills(fills: Fill[]): void;
-  onSqueeze(event: SqueezeEvent): void;
   onProjectTranslate(view: ProjectTranslateView): void;
   /** Settings changed in another window. */
   onSettings(): void;
@@ -414,7 +395,6 @@ export async function subscribe(handlers: EngineEvents): Promise<UnlistenFn> {
     win.listen<RequestRecord>("request-log", (e) => handlers.onRequest(e.payload)),
     win.listen<AssistEvent>("assist", (e) => handlers.onAssist(e.payload)),
     win.listen<Fill[]>("segment-fills", (e) => handlers.onFills(e.payload)),
-    win.listen<SqueezeEvent>("squeeze", (e) => handlers.onSqueeze(e.payload)),
     win.listen<ProjectTranslateView>("project-translate", (e) => handlers.onProjectTranslate(e.payload)),
     win.listen<string>("settings-changed", (e) => {
       if (e.payload !== win.label) handlers.onSettings();

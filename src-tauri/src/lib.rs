@@ -31,7 +31,6 @@ mod settings;
 mod settings_commands;
 mod sink;
 mod skills;
-mod squeeze_commands;
 mod state;
 mod storage_commands;
 mod tidy_commands;
@@ -174,9 +173,6 @@ pub fn run() {
                 }
                 Err(e) => log::error!("no tray icon: {e}"),
             }
-            if let Some(http) = &built.http {
-                state.squeeze.join(state.settings().active(), http);
-            }
             state.set_translation_http(active_id, built.http);
             // `biwrite paper.tex notes.md` (and Explorer's Open with): the
             // first file in this window, the others in windows of their own.
@@ -196,7 +192,6 @@ pub fn run() {
             let mut later: Vec<PathBuf> = files.collect();
             later.extend(app.state::<windows::Pending>().take());
             windows::open_all(app.handle(), later);
-            squeeze_commands::spawn_keeper(app.handle().clone());
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -250,10 +245,6 @@ pub fn run() {
             settings_commands::rename_api_key,
             settings_commands::replace_api_key,
             settings_commands::test_api_key,
-            squeeze_commands::squeeze_status,
-            squeeze_commands::squeeze_start,
-            squeeze_commands::squeeze_stop,
-            squeeze_commands::squeeze_resume_key,
             settings_commands::set_batch_size,
             settings_commands::set_translate_delay,
             settings_commands::set_match_pool,
@@ -357,14 +348,8 @@ pub fn run() {
             updater::update_progress,
             updater::relaunch,
             settings_commands::set_check_updates,
-            settings_commands::set_keep_alive,
-            settings_commands::set_keep_alive_forever,
-            settings_commands::set_keep_alive_rejoin,
-            settings_commands::set_keep_alive_failure_limit,
             settings_commands::set_keys_in_file,
             settings_commands::set_key_ignored,
-            settings_commands::set_pacing,
-            settings_commands::set_squeeze_effort,
             settings_commands::copy_api_key,
             settings_commands::set_assisted_apply,
             settings_commands::set_close_to_tray,

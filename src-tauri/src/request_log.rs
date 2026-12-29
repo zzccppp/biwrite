@@ -134,9 +134,9 @@ impl RequestLog {
 }
 
 /// A line in the app's log for a request that failed, with the provider's
-/// words (keep-alives have lines of their own).
+/// words.
 fn log_failure(record: &RequestRecord) {
-    if record.state != RecordState::Error || record.purpose == biwrite_providers::KEEP_ALIVE {
+    if record.state != RecordState::Error {
         return;
     }
     let key = record.key.as_ref().map_or(String::new(), |k| {
