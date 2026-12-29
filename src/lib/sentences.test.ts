@@ -65,6 +65,17 @@ test("the lists are those of the backend", () => {
   assert.deepEqual(list("CLOSERS").join(""), CLOSERS);
 });
 
+test("no sentence ends inside a formula, code or a citation", () => {
+  const text = "参见 a. b。下一句。";
+  assert.deepEqual(read(text), ["参见 a.", "b。", "下一句。"]);
+  const code = { start: text.indexOf("a."), end: text.indexOf("b") + 1 };
+  const kept = (t: string, atoms: { start: number; end: number }[]) =>
+    sentenceBounds(t, atoms).map((b) => t.slice(b.start, b.end));
+  assert.deepEqual(kept(text, [code]), ["参见 a. b。", "下一句。"]);
+  // A mark or bracket that opens one is not the closing mark's own.
+  assert.deepEqual(kept("好。）x。", [{ start: 2, end: 4 }]), ["好。", "）x。"]);
+});
+
 test("sentences in the same place of their paragraphs agree", () => {
   // Kept apart by the splitter, a sentence of the source and of the
   // translation sit in about the same place.

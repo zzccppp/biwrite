@@ -118,6 +118,49 @@ fn openai_ok(parts: &[&str]) -> Canned {
 }
 
 #[tokio::test]
+async fn successful_response_masks_the_actual_key_only_in_records() {
+    use biwrite_providers::{ChatModel, ChatRequest, RequestObserver, RequestRecord, build_http};
+
+    const FAKE: &str = "fixture-credential-for-records";
+    #[derive(Default)]
+    struct Records(Mutex<Vec<RequestRecord>>);
+    impl RequestObserver for Records {
+        fn record(&self, record: &RequestRecord) {
+            self.0.lock().unwrap().push(record.clone());
+        }
+    }
+
+    let server = MockServer::start().await;
+    let event = format!(
+        r#"data: {{"model":"{FAKE}","choices":[{{"index":0,"delta":{{"content":"{FAKE}"}},"finish_reason":"stop"}}]}}"#
+    );
+    server.push(Canned::sse(&[&event, "data: [DONE]"]));
+    let records = Arc::new(Records::default());
+    let model = build_http(
+        &config(ProviderKind::OpenaiCompatible, &server.base, "test-model"),
+        Arc::new(|| Ok(vec![FAKE.into()])),
+        Arc::new(DefaultPrompts),
+        records.clone(),
+    )
+    .unwrap();
+    let request = ChatRequest {
+        purpose: "test".into(),
+        system: "rules".into(),
+        user: FAKE.into(),
+        images: Vec::new(),
+    };
+    assert_eq!(model.complete(&request, &|_| {}).await.unwrap().text, FAKE);
+    let records = records.0.lock().unwrap();
+    let done = records.last().unwrap();
+    assert!(
+        !done.output.contains(FAKE),
+        "output retained the fixture key"
+    );
+    assert!(!done.response.model.as_deref().unwrap().contains(FAKE));
+    assert!(!serde_json::to_string(&*records).unwrap().contains(FAKE));
+}
+
+#[tokio::test]
 async fn openai_streams_text_and_usage() {
     let server = MockServer::start().await;
     server.push(openai_ok(&["图神经", "网络", "很强。"]));

@@ -12,6 +12,15 @@ fn terms(v: &[GlossaryEntry]) -> Vec<&str> {
 }
 
 #[test]
+fn numeric_terms_ignore_placeholder_numbers() {
+    let glossary = Glossary::new(g(&[("0", None), ("1", None), ("2", None)]));
+    for direction in [Direction::EnZh, Direction::ZhEn] {
+        assert_eq!(terms(&glossary.relevant("⟦0⟧ ⟦ 1 ⟧ 2", direction)), ["2"]);
+        assert!(glossary.relevant("⟦0⟧⟦1⟧", direction).is_empty());
+    }
+}
+
+#[test]
 fn english_terms_match_whole_words_and_plurals() {
     let glossary = g(&[
         ("GNN", None),
@@ -83,6 +92,29 @@ fn normalizing_trims_merges_and_reads_keep() {
             ("prompt", Some("提示词")),
         ])
     );
+}
+
+#[test]
+fn a_first_term_called_term_is_no_header() {
+    for (first, translation) in [
+        ("term,术语", Some("术语")),
+        ("Term,术语", Some("术语")),
+        ("term,KEEP", None),
+        ("term,", None),
+    ] {
+        let entries = from_csv(format!("{first}\nmodel,模型\n").as_bytes()).unwrap();
+        assert_eq!(entries.len(), 2, "{first}");
+        assert_eq!(entries[0].translation.as_deref(), translation, "{first}");
+    }
+    for header in [
+        "term,translation",
+        " Term , Translation ",
+        "term",
+        "term,中文",
+    ] {
+        let entries = from_csv(format!("{header}\nmodel,模型\n").as_bytes()).unwrap();
+        assert_eq!(entries, g(&[("model", Some("模型"))]), "{header}");
+    }
 }
 
 #[test]

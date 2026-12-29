@@ -151,7 +151,7 @@ pub(crate) async fn read_stream(
     resp: reqwest::Response,
     key: &str,
     purpose: &str,
-    tap: &mut Tap,
+    tap: &mut Tap<'_>,
     on_partial: PartialFn<'_>,
 ) -> Result<Streamed, TranslateError> {
     let mut text = String::new();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modal } from "../modal";
   import { onMount } from "svelte";
   import { t } from "../i18n.svelte";
   import { errorMessage, latexIpc } from "../ipc";
@@ -141,7 +142,7 @@
 {/snippet}
 
 <div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label={t("templates.title")}>
+<div use:modal class="sheet" role="dialog" aria-modal="true" aria-label={t("templates.title")}>
   <header>
     <h2>{t("templates.title")}</h2>
     <span class="spacer"></span>

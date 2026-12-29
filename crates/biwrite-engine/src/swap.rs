@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 use biwrite_core::{
     Bilingual, ComposeError, Composed, ContentHash, Direction, DocSegment, DocumentModel, Insert,
-    Mode, SegmentId, bilingual_markdown, compose,
+    Mode, SegmentId,
+    bilingual::bilingual_markdown_by_segment,
+    compose,
     mirror_repair::{MappedMirror, compose_mapped},
 };
 
@@ -247,7 +249,7 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
-        let preamble = st.preamble.clone();
+        let preamble = st.dividing_preamble();
         st.doc = DocumentModel::new(st.doc.next_id());
         st.doc.set_preamble(preamble);
         st.doc.apply(composed.text.clone(), mode);
@@ -405,6 +407,12 @@ impl Engine {
     /// Paragraphs without an up-to-date translation get a note instead.
     pub fn bilingual_markdown(&self) -> Bilingual {
         let st = self.inner.lock();
-        bilingual_markdown(&st.doc, st.direction, |seg| current(&st.meta, seg))
+        bilingual_markdown_by_segment(&st.doc, |seg| {
+            if st.meta.get(&seg.id).is_some_and(|m| m.is_standin(seg.hash)) {
+                (st.direction.flipped(), None)
+            } else {
+                (st.direction, current(&st.meta, seg))
+            }
+        })
     }
 }

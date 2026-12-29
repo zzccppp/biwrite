@@ -21,6 +21,8 @@
   import LogPanel from "./lib/components/LogPanel.svelte";
   import PdfPane from "./lib/components/PdfPane.svelte";
   import SettingsPanel from "./lib/components/SettingsPanel.svelte";
+  import Sidebar from "./lib/components/Sidebar.svelte";
+  import { readSidebar, resolveInclude, saveSidebar } from "./lib/fileTree";
   import Splitter from "./lib/components/Splitter.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
   import DiffSheet from "./lib/components/DiffSheet.svelte";
@@ -236,6 +238,22 @@
   let showGlossary = $state(false);
   let showLog = $state(false);
   let showAssist = $state(loadFlag(ASSIST_KEY));
+  let showSidebar = $state(readSidebar("open") === "1");
+  let sidebar = $state<Sidebar>();
+  let source = $state.raw<Text>();
+  let synced = $state.raw<Text>();
+  let cursor = $state(0);
+
+  function toggleSidebar(): void {
+    showSidebar = !showSidebar;
+    saveSidebar("open", showSidebar ? "1" : "0");
+  }
+
+  function gotoOutline(from: number): void {
+    sync.driver = "left";
+    editor?.focusAt(from, 32);
+    sync.follow();
+  }
   let skill = $state<SkillInfo | null>(null);
   /** Editor selection, for the assistant's target preview and word count. */
   let selection = $state({ from: 0, to: 0 });
@@ -305,7 +323,6 @@
   let epoch = 0;
   /** Reactive: a swap waiting for translations goes ahead once a save is done. */
   let saving = $state(false);
-  let compiling = false;
   let opening = false;
   let swapping = $state(false);
   let exporting = false;
@@ -695,6 +712,8 @@
   // ── Editor → engine ──────────────────────────────────────────────
 
   function onChange(update: ViewUpdate): void {
+    sidebar?.mapEdit(update.changes);
+    source = update.state.doc;
     session.noteEdit(update.changes);
     assist.map(update.changes);
     unsent = unsent.compose(update.changes);
@@ -730,7 +749,10 @@
       const snap = mode ? await ipc.setMode(mode, text, document) : await ipc.updateDocument(text, document);
       // Another file was opened (or a swap made) meanwhile.
       if (!snap || sentEpoch !== epoch) return;
+      synced = doc;
       session.applySnapshot(snap, unsent);
+      // Pasted or split text is a block of its own now: the cursor's is active.
+      activateAt(editor.view.state.selection.main.head);
       session.notePreamble(text);
       highlightTick++;
       sync.schedule();
@@ -772,13 +794,18 @@
   }
 
   function onCursor(head: number): void {
+    cursor = head;
     const main = editor?.view.state.selection.main;
     if (main && (main.from !== selection.from || main.to !== selection.to)) {
       selection = { from: main.from, to: main.to };
     }
+    activateAt(head);
+    sync.follow();
+  }
+
+  function activateAt(head: number): void {
     const id = session.index.idContaining(head);
     if (id !== session.activeId) session.activeId = id;
-    sync.follow();
   }
 
   // CodeMirror's own panels and the tray menu follow the interface language.
@@ -801,14 +828,11 @@
     const project = latex.project;
     void highlightTick;
     const files = new Set(project?.files ?? []);
+    for (const source of latex.sources?.files ?? []) files.add(source.file);
     editor?.setIncludeLinks(
-      project && files.size > 1
+      project && files.size > 0
         ? {
-            resolve: (name) => {
-              const file = name.trim().replace(/^\.\//, "");
-              const tex = file.endsWith(".tex") ? file : `${file}.tex`;
-              return files.has(tex) && tex !== project.current ? tex : null;
-            },
+            resolve: (name) => resolveInclude(name, files, project.current),
             open: (file) => void openProjectFile(file),
             title: (file) => t("editor.openInclude", { file }),
           }
@@ -835,10 +859,13 @@
     pendingMode = null;
     const same = keep && editor.text() === view.text;
     if (!same) {
+      const before = editor.text();
       editor.setDocument(view.text, view.snapshot.mode, view.snapshot.direction);
-      assist.newDocument(docPlaceOf(view), view.text);
+      assist.newDocument(docPlaceOf(view), view.text, before);
       selection = { from: 0, to: 0 };
     }
+    source = synced = editor.doc;
+    cursor = editor.view.state.selection.main.head;
     savedDoc = view.dirty ? null : editor.doc;
     unsent = ChangeSet.empty(editor.doc.length);
     session.load(view);
@@ -862,12 +889,16 @@
    * waits for it. */
   function docPlaceOf(view: SessionView): DocPlace {
     const direction = view.snapshot.direction;
+    return docPlace(view.path ?? `untitled:${view.snapshot.document}`, view.name, direction, view.home, !!view.pair, view.path);
+  }
+
+  function docPlace(id: string, name: string, direction: Direction, home: Direction, paired: boolean, path: string | null = id): DocPlace {
     return {
-      key: `${view.path ?? `untitled:${view.snapshot.document}`}|${direction}`,
-      path: view.path,
+      key: `${id}|${direction}`,
+      path,
       direction,
       // A pair's side is named: both sides are the same file here.
-      label: view.pair || direction !== view.home ? `${view.name} · ${langName(direction)}` : view.name,
+      label: paired || direction !== home ? `${name} · ${langName(direction)}` : name,
     };
   }
 
@@ -970,20 +1001,26 @@
       return;
     }
     saving = true;
-    // While editing Chinese, Rust composes the English from the engine's state.
-    await settleEdits();
-    const doc = editor.doc;
-    const wasUntitled = session.path === null;
-    const oldPath = session.path;
     const sentEpoch = epoch;
-    // Saved under a new name, the original is left as it is: when it changed
-    // on disk meanwhile, the author hears so after the save.
-    let elsewhere: { name: string; hunks: Hunk[] } | null = null;
-    if (as && oldPath) {
-      const hunks = await ipc.diskDiff("document").catch(() => [] as Hunk[]);
-      if (hunks.length > 0) elsewhere = { name: session.name, hunks };
-    }
     try {
+      // While editing Chinese, Rust composes the English from the engine's state.
+      await settleEdits();
+      if (sentEpoch !== epoch) return;
+      const wasUntitled = session.path === null;
+      const oldPath = session.path;
+      // Saved under a new name, the original is left as it is: when it changed
+      // on disk meanwhile, the author hears so after the save.
+      let elsewhere: { name: string; hunks: Hunk[] } | null = null;
+      if (as && oldPath) {
+        const hunks = await ipc.diskDiff("document").catch(() => [] as Hunk[]);
+        // Another document was opened meanwhile: this one is not there to save.
+        if (sentEpoch !== epoch) return;
+        if (hunks.length > 0) elsewhere = { name: session.name, hunks };
+        // What was typed meanwhile is saved with it.
+        await settleEdits();
+        if (sentEpoch !== epoch) return;
+      }
+      const doc = editor.doc;
       const text = doc.toString();
       let copy: ProjectCopy | null = null;
       let saved: SavedView | null;
@@ -1007,10 +1044,14 @@
       savedDoc = doc;
       session.path = saved.path;
       session.name = saved.name;
+      // Its cards go on with it under the new name.
+      if (saved.path !== oldPath) assist.renamed(docPlace(saved.path, saved.name, assist.doc.direction, session.home, !!session.pair));
       // Rust marked the file clean; re-report if the user kept typing meanwhile.
       session.dirty = !editor.doc.eq(doc);
       if (session.dirty) setDirty(true);
       const leftOut = copy && copy.leftOut.length > 0 ? [t("doc.projectLeftOut", { files: copy.leftOut.join(", ") })] : [];
+      if (saved.noteSaveFailed) leftOut.push(t("doc.noteSaveFailed"));
+      if (saved.figuresKept?.length) leftOut.push(t("doc.figuresKept", { files: saved.figuresKept.join(", ") }));
       reportMirror(saved.name, saved.mirror, saved.otherLanguage, leftOut);
       if (copy) session.flash(t("doc.projectSaved", { folder: copy.folder, n: copy.copied }));
       if (saved.notInRoot) session.error = t("doc.notInRoot", { root: saved.notInRoot, name: saved.name });
@@ -1018,11 +1059,11 @@
       if (saved.path.toLowerCase().endsWith(".tex")) {
         // Saved elsewhere, the PDFs on show belong to the old file.
         const moved = !wasUntitled && saved.path !== oldPath;
-        if (wasUntitled || moved) {
+        if (wasUntitled || moved || showSidebar) {
           await latex.loadProject(moved);
           void refreshProjectTranslateStatus();
         }
-        if (settings?.latex.compileOnSave && latex.ready && !compiling) void compile(latex.lang);
+        if (settings?.latex.compileOnSave && latex.ready) void compile(latex.lang);
         else if (moved && showPdf) ensurePdf(latex.lang);
       }
       // What was asked about the document on disk may be over now.
@@ -1109,11 +1150,18 @@
       if (way === "document") {
         const text = await ipc.reloadDocument(session.document);
         if (text === null || !editor || sentEpoch !== epoch) return;
+        // Taken before it is shown: changed again meanwhile, it is asked
+        // about once more instead.
+        const lineEnding = await ipc.adoptDisk(session.document, text);
+        if (!editor || sentEpoch !== epoch) return;
+        if (lineEnding === null) {
+          setTimeout(() => void checkDisk(), 0);
+          return;
+        }
+        session.lineEnding = lineEnding;
         putSaved(text);
         await settleEdits();
-        // Changed again meanwhile: asked about that version.
-        if (!(await ipc.adoptDisk(session.document, text))) setTimeout(() => void checkDisk(), 0);
-        else session.flash(t("disk.loaded", { name: session.name }));
+        if (sentEpoch === epoch) session.flash(t("disk.loaded", { name: session.name }));
         return;
       }
       const view =
@@ -1198,6 +1246,10 @@
     // Its links are paragraphs of the mode it was paired in.
     if (session.pair) {
       session.flash(t("pair.modeLocked"));
+      return;
+    }
+    if (session.swapped) {
+      session.flash(t("doc.swappedModeLocked"));
       return;
     }
     if (swapping) {
@@ -1432,15 +1484,21 @@
     sync.driver = "right";
     session.activeId = id;
     editor.focusAt(range.from, offsetY);
-    if (sentence) void selectSourceSentence(id, range.from, sentence);
+    const run = ++locating;
+    if (sentence) void selectSourceSentence(run, range.from, sentence);
   }
 
-  async function selectSourceSentence(id: number, from: number, sentence: SentencePick): Promise<void> {
+  /** Counts the sentences looked up, either way: only the last one shows. */
+  let locating = 0;
+
+  async function selectSourceSentence(run: number, from: number, sentence: SentencePick): Promise<void> {
     if (!editor) return;
     const text = editor.text();
     const found = await ipc.sourceSentences(text, from).catch(() => null);
-    // Another click or an edit came first: it stands.
-    if (!editor || editor.text() !== text || session.activeId !== id) return;
+    // Another click, a cursor moved or an edit came first: it stands.
+    if (!editor || run !== locating || editor.text() !== text) return;
+    const { main } = editor.view.state.selection;
+    if (!main.empty || main.head !== from) return;
     if (!found || found.sentences.length !== sentence.count) return;
     // As many sentences, split elsewhere: the paragraph is as far as it goes.
     if (!samePlace(sentencePlace(bounds(found), sentence.index), sentence.place)) return;
@@ -1467,7 +1525,9 @@
       return;
     }
     const text = editor.text();
+    const run = ++locating;
     const found = await ipc.sourceSentences(text, head).catch(() => null);
+    if (run !== locating || !session.layout.some((s) => s.id === id)) return;
     const sentences = found ? bounds(found) : [];
     const index = sentenceAtCursor(sentences, head);
     const place = sentencePlace(sentences, index);
@@ -1499,9 +1559,12 @@
   $effect(() => {
     const c = session.counts;
     const busy = c.pending + c.translating;
+    // A failed paragraph holds the paired file back until it is retried,
+    // unless the paired file takes nothing from it.
+    const ready = session.mirrorReady;
     // Read first, so a swap held back by a save goes ahead when it ends.
-    if (busy > 0 || saving) return;
-    if (swapWhenReady) {
+    if (saving) return;
+    if (swapWhenReady && busy === 0) {
       if (c.error > 0) {
         // Failed paragraphs never finish by themselves, and the next press swaps now.
         swapWhenReady = false;
@@ -1510,8 +1573,7 @@
         void swapLanguages();
       }
     }
-    // A failed paragraph holds the paired file back until it is retried.
-    if (mirrorWaiting && c.error === 0) void writeMirror();
+    if (mirrorWaiting && ready) void writeMirror();
   });
 
   /** Problems and left-out paragraphs of a paired-file write, after `notes`, as a sticky message. */
@@ -1570,7 +1632,7 @@
           : t("doc.saved", { name }),
       );
     }
-    if (session.pair) session.pair = { ...session.pair, dirty: !!mirror?.behind };
+    if (session.pair) session.pair = { ...(mirror?.pair ?? session.pair), dirty: !!mirror?.behind };
   }
 
   /** A write of the paired file is on its way (not reactive: no effect loop). */
@@ -1593,7 +1655,7 @@
     try {
       const done = await pairIpc.write(mirrorOverwrite);
       if (done?.written) mirrorOverwrite = false;
-      if (session.pair && done) session.pair = { ...session.pair, dirty: done.behind };
+      if (session.pair && done) session.pair = { ...(done.pair ?? session.pair), dirty: done.behind };
       // Still waiting (translations, or a save of later edits): tried again
       // when the paragraphs change.
       if (done && !done.problem && (done.pending > 0 || done.deferred)) return;
@@ -1620,20 +1682,33 @@
       session.flash(t("doc.busySwapping"));
       return;
     }
-    await settleEdits();
+    if (saving || reloading) return;
+    // Typed while the file is picked and read, it would be gone when the
+    // pair loads.
+    reloading = true;
+    relock();
     try {
+      await settleEdits();
+      const asked = epoch;
       const view = await pairIpc.importMirror(editor.text(), session.document);
-      if (!view) return;
+      if (!view || asked !== epoch) return;
       latex.outdate();
       loadView(view);
       if (view.pair) session.flash(t("pair.imported", { name: view.pair.name, paired: view.pair.paired, units: view.pair.units }));
     } catch (err) {
       fail(err);
+    } finally {
+      reloading = false;
+      relock();
     }
   }
 
   async function closeMirror(): Promise<void> {
     if (busyAdopting()) return;
+    if (swapping) {
+      session.flash(t("doc.busySwapping"));
+      return;
+    }
     try {
       await pairIpc.close();
       session.pair = null;
@@ -1686,15 +1761,16 @@
    * shows the files as saved, and the flash says so.
    */
   async function compile(lang: PdfLang = latex.lang): Promise<void> {
-    if (!editor || compiling || !compilable || swapping) return;
-    compiling = true;
-    try {
+    if (!editor || !compilable || swapping) return;
+    const source = async () => {
       await settleEdits();
-      const build = await latex.compile(lang, editor.text(), session.document);
-      if (build?.unsavedLeftOut) session.flash(t("pdf.unsavedNotBuilt"));
-    } finally {
-      compiling = false;
-    }
+      return editor && compilable && !swapping
+        ? { text: editor.text(), document: session.document, path: session.path }
+        : null;
+    };
+    await latex.compile(lang, source, (build) => {
+      if (build.unsavedLeftOut) session.flash(t("pdf.unsavedNotBuilt"));
+    });
     void checkImages();
   }
 
@@ -1818,14 +1894,15 @@
   }
 
   /** Open another file of the project and select `line` (or the clicked words on it). */
-  async function openProjectFile(file: string, line = 0, pick: PdfPick | null = null): Promise<void> {
+  async function openProjectFile(file: string, line = 0, pick: PdfPick | null = null, outline = false): Promise<void> {
     pdfMenu = null;
     if (busyAdopting()) return;
     try {
       const view = await latexIpc.open(file);
       if (!view || !editor) return;
       loadView(view);
-      if (line > 0) {
+      if (outline && line > 0) gotoOutline(lineRange(line).from);
+      else if (line > 0) {
         const r = pick
           ? await latexIpc.locate(editor.text(), line, pick.span, pick.click)
           : lineRange(line);
@@ -1916,6 +1993,13 @@
           return;
         }
       }
+      // Another file was opened since the build: the line is not one of its.
+      const built = latex.builtFor[lang];
+      const file = issue.file ?? latex.builds[lang]?.root;
+      if (!r && built !== session.path && file) {
+        await openProjectFile(file, issue.line);
+        return;
+      }
       const range = r ?? lineRange(issue.line);
       editor.select(range.from, range.to);
     } else if (issue.file) {
@@ -1957,6 +2041,11 @@
       return;
     }
     const primary = isMac ? e.metaKey : e.ctrlKey;
+    // They act on the text or the assistant, which an open panel covers.
+    if (primary && panelOpen && (/^Key[JK]$/.test(e.code) || (e.code === "KeyP" && e.shiftKey))) {
+      e.preventDefault();
+      return;
+    }
     if (primary && e.altKey && e.code === "KeyJ") {
       e.preventDefault();
       // In the pane on show: the PDF, else the translation.
@@ -1980,6 +2069,9 @@
     } else if (key === "n" && e.shiftKey) {
       e.preventDefault();
       if (!e.repeat) newWindow();
+    } else if (key === "e" && e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) toggleSidebar();
     } else if (key === "l" && e.shiftKey) {
       e.preventDefault();
       if (!e.repeat) showLog = !showLog;
@@ -2001,6 +2093,22 @@
       requestAnimationFrame(() => assistPanel?.focus());
     }
   }
+
+  /** A panel covers the window: what is behind it takes no keys. */
+  const panelOpen = $derived(!!((showSettings && settings) || showGlossary || showLog || showTemplates || diffFiles));
+  let typedIn: Element | null = null;
+  $effect.pre(() => {
+    // Before the page changes: where the keyboard is now.
+    if (panelOpen) typedIn = document.activeElement;
+  });
+  $effect(() => {
+    if (panelOpen || !typedIn) return;
+    // Back to the field it was in (the assistant's, say), else the editor.
+    const field = typedIn instanceof HTMLElement && typedIn.isConnected && typedIn.matches("input, textarea") ? typedIn : null;
+    typedIn = null;
+    if (field) field.focus({ preventScroll: true });
+    else editor?.focus();
+  });
 
   // ── Writing assistant ────────────────────────────────────────────
 
@@ -2069,10 +2177,11 @@
       history: o.history ?? [],
       figure: isLatex ? assist.figureFormat : "latex",
     };
+    const typed = { action: assist.action, text: assist.instruction };
     try {
       await assist.start(request, o.reapplies ?? null, session.document);
       // Via translation keeps the edited translation, to change and run again.
-      if (o.instruction === undefined && request.action !== "mirror") assist.instruction = "";
+      if (o.instruction === undefined && request.action !== "mirror") assist.sent(typed.action, typed.text);
       if (!showAssist) setAssistOpen(true);
       return true;
     } catch (err) {
@@ -2667,7 +2776,7 @@
   /** Ask about a job's text again. Resolves whether the question was sent. */
   function followUp(job: AssistJob, question: string): Promise<boolean> {
     if (job.epoch !== assist.epoch) {
-      session.flash(t("assist.stale"));
+      session.flash(t(assist.lost(job) ? "assist.lost" : "assist.stale"));
       return Promise.resolve(false);
     }
     return runAssist({
@@ -2790,7 +2899,7 @@
 <svelte:window onkeydown={onKeydown} onfocus={() => void checkDisk()} onstorage={onStorage} />
 <svelte:document onvisibilitychange={() => document.visibilityState === "visible" && void checkDisk()} />
 
-<div class="app">
+<div class="app" inert={panelOpen}>
   <Toolbar
     {session}
     {theme}
@@ -2829,6 +2938,8 @@
       showLog = true;
     }}
     inflight={requestLog.inFlight}
+    sidebarOpen={showSidebar}
+    onsidebar={toggleSidebar}
     assistOpen={showAssist}
     assistBusy={assist.running}
     assistReady={assist.ready}
@@ -2838,6 +2949,17 @@
   />
 
   <div class="work">
+  {#if showSidebar}
+    <Sidebar
+      bind:this={sidebar}
+      {latex} {source} {synced} {cursor}
+      mode={session.mode}
+      project={isLatex && compilable ? latex.project : null}
+      onfile={(file, line) => openProjectFile(file, line, null, true)}
+      ongoto={gotoOutline}
+      onerror={fail}
+    />
+  {/if}
   <main class="panes" bind:this={panes} style:--split={ratio}>
     <section
       class="source"
@@ -3098,6 +3220,10 @@
 
 {#if showSettings && settings}
   <SettingsPanel
+    docPath={session.path}
+    onnote={(path, value) => {
+      if (settings && session.path === path) settings.docNote = value;
+    }}
     {settings}
     {latex}
     dirty={session.dirty}
@@ -3306,7 +3432,9 @@
     display: none;
   }
   .tabs {
+    container-type: inline-size;
     display: flex;
+    flex-wrap: wrap;
     gap: 2px;
     padding: 4px 10px 0;
     background: var(--chrome);
@@ -3338,15 +3466,18 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     margin: 0 0 4px auto;
     min-width: 0;
   }
   .scope {
     display: inline-flex;
+    flex-wrap: wrap;
     border: 1px solid var(--rule);
     border-radius: 5px;
     overflow: hidden;
-    flex: none;
+    min-width: 0;
   }
   .scope button {
     border: 0;
@@ -3374,6 +3505,16 @@
       background-color 120ms var(--ease),
       border-color 120ms var(--ease),
       color 120ms var(--ease);
+  }
+  @container (max-width: 460px) {
+    .tab {
+      padding: 3px 8px 5px;
+    }
+    .scope button,
+    .pt-btn {
+      padding: 1px 6px 2px;
+      font-size: 12px;
+    }
   }
   .pt-btn:hover:not(:disabled) {
     background: var(--accent-wash);

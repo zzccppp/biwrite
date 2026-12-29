@@ -7,7 +7,7 @@ import type { ChangeSet } from "@codemirror/state";
 import { assistIpc } from "./ipc";
 import { openPdf } from "./pdf";
 
-import { insertAfter, mapPlace } from "./assistText";
+import { insertAfter, mapPlace, questionPlace } from "./assistText";
 export {
   askedAbout,
   asParagraph,
@@ -118,9 +118,11 @@ function onlyIndex(text: string, part: string): number {
 /** Where `job` is in `text`, its document loaded again: what it put in,
  * else its target (for an insertion, the end of the paragraph it follows).
  * `null` when that is not found exactly once. A fix finds its changes by
- * the lines around them anyway, and a question puts nothing in. */
+ * the lines around them anyway. A question is about the text it was last
+ * on, edits included. */
 function refind(job: AssistJob, text: string): { from: number; to: number } | null {
-  if (job.action === "ask" || job.action === "fix_mirror") return { from: job.from, to: job.to };
+  if (job.action === "fix_mirror") return { from: job.from, to: job.to };
+  if (job.action === "ask") return questionPlace(job, job.asked ?? job.target.text, text);
   if (job.action === "fix") {
     const hunks = job.applied?.hunks ?? [];
     const found = hunks.map((h) => onlyIndex(text, h.text));
@@ -155,12 +157,15 @@ export class AssistJob {
    * when the document comes back (see `AssistStore.newDocument`). */
   epoch = $state(0);
   /** The file and side it was made on (see `AssistStore.doc`). */
-  readonly doc: DocPlace;
+  doc: DocPlace = $state.raw({ key: "", path: null, direction: "en-zh", label: "" });
   readonly startedAt = Date.now();
   /** Questions and answers before this one (ask follow-ups). */
   readonly history: [string, string][];
   /** Set for a job that re-applies another job's approved revision. */
   readonly reapplies: number | null;
+
+  /** A question's text as its document was left, edits included. */
+  asked: string | null = null;
 
   /** Current position of the target in the editor. */
   from = $state(0);
@@ -333,6 +338,11 @@ export class AssistStore {
   set instruction(text: string) {
     this.drafts[this.action] = text;
   }
+  /** The instruction `text` was sent: its box is empty again, unless
+   * something else was typed there meanwhile. */
+  sent(action: AssistAction, text: string): void {
+    if (this.drafts[action] === text) this.drafts[action] = "";
+  }
   /** Bumped when another document is loaded (reactive: cards turn stale). */
   epoch = $state(0);
   /** The document loaded now (see `DocPlace`). */
@@ -376,6 +386,7 @@ export class AssistStore {
   async start(request: AssistRequest, reapplies: number | null = null, document = 0): Promise<AssistJob> {
     // The document the request's text belongs to, before anything else loads.
     const epoch = this.epoch;
+    const doc = this.doc;
     const edits: { changes: ChangeSet | null } = { changes: null };
     this.#starting.add(edits);
     let started: AssistStarted;
@@ -389,7 +400,8 @@ export class AssistStore {
     } finally {
       this.#starting.delete(edits);
     }
-    const job = new AssistJob(started, request, epoch, this.doc, reapplies);
+    // Saved under another name meanwhile, it is still that document.
+    const job = new AssistJob(started, request, epoch, epoch === this.epoch ? this.doc : doc, reapplies);
     // Edits of its own document only (another one may have loaded since).
     if (edits.changes && epoch === this.epoch) mapTarget(job, edits.changes);
     this.jobs = [job, ...this.jobs];
@@ -462,8 +474,12 @@ export class AssistStore {
    * pair), its text `text`: the jobs of another document wait for it, and
    * edits of this one don't concern jobs still being started. The jobs made
    * on this one before (it was open earlier) take it up again where their
-   * text is found exactly once; one not found stays apart (`lost`). */
-  newDocument(doc: DocPlace, text: string): void {
+   * text is found exactly once; one not found stays apart (`lost`).
+   * `before` is the text of the document left. */
+  newDocument(doc: DocPlace, text: string, before: string): void {
+    for (const job of this.jobs) {
+      if (job.action === "ask" && job.epoch === this.epoch) job.asked = before.slice(job.from, job.to);
+    }
     this.epoch++;
     this.#starting.clear();
     this.doc = doc;
@@ -475,6 +491,13 @@ export class AssistStore {
       job.to = place.to;
       job.epoch = this.epoch;
     }
+  }
+
+  /** The document loaded was saved under another name: its cards, whose
+   * places are in it, go with it. */
+  renamed(doc: DocPlace): void {
+    for (const job of this.jobs) if (job.epoch === this.epoch && !this.elsewhere(job)) job.doc = doc;
+    this.doc = doc;
   }
 
   /** The job was made on another document (file or side) than the one

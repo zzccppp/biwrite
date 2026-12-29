@@ -370,6 +370,13 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
 
 ## Frontend
 
+* The optional sidebar requests a filtered project tree with `latex_files`
+  and reads included text with `latex_sources` while the outline is open.
+  TypeScript combines the saved sources with the live CodeMirror document
+  to list sections, figures and tables in reading order. The file tree
+  uses `latex_open` for TeX and `latex_reveal_file` for other files.
+  Layout and per-project folder visibility stay in local storage.
+
 * `Session` (Svelte runes) holds the layout (render order and kinds) and a
   `SvelteMap` of states keyed by ID. Blocks are keyed by ID, so surviving
   segments never re-render or move.
@@ -413,6 +420,10 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
   so the segment sits at the same height as the clicked block.
 
 ## Security invariants
+
+* `latex_reveal_file` and `latex_open` accept only relative paths without
+  parent components that resolve to existing files inside the canonical
+  project folder, and only TeX files can open in the editor.
 
 * All file IO and (from M3) network calls and API keys live in Rust. File
   paths are chosen in native dialogs on the Rust side; the webview cannot name

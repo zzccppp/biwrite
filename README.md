@@ -35,6 +35,7 @@ BiWrite 是一个中英双语的论文写作桌面编辑器。左侧编写正文
 * [安装](#安装)
 * [配置模型接口](#配置模型接口)
 * [双语编辑](#双语编辑)
+* [文件与大纲](#文件与大纲)
 * [LaTeX 论文](#latex-论文)
 * [已有的中文版](#已有的中文版)
 * [写作助手](#写作助手)
@@ -50,12 +51,13 @@ BiWrite 是一个中英双语的论文写作桌面编辑器。左侧编写正文
 | 功能 | 说明 |
 |---|---|
 | [双语编辑](#双语编辑) | 左侧英文，右侧中文（用「EN ⇄ 中」可以反过来）。只有改动过的段落会重新翻译，并以原译文为基础修订。公式、引用、交叉引用、标签、网址和注释以占位符发给模型，返回后逐字节还原。中文文件打开后以中文为原文，未译完就切换时，剩余段落译好后自动填回。 |
+| [文件与大纲](#文件与大纲) | 左侧栏上半部分是项目的文件树，下半部分是整篇论文的章节和图表，点击即可跳转。「只看论文」隐藏备份、中间文件和无关文件。 |
 | [LaTeX](#latex-论文) | 用本机的 TeX 发行版编译（latexmk、pdfLaTeX、XeLaTeX 或 LuaLaTeX，按项目的 `latexmkrc` 或宏包选择）。未保存的修改在缓存文件夹中编译，本地文件保持上次保存的内容。PDF 显示在右侧，点击 PDF 在源码中选中句子，`⌘⌥J` 在 PDF 中定位光标，问题列表跳到对应行。也可以由译文编译中文 PDF。 |
 | [你自己的中文版](#已有的中文版) | `paper.tex` 与 `paper_zh.tex`，或 `sections_en/` 与 `sections_zh/`，逐段配对。你的中文直接作为译文，不产生请求，保存时把每个改动过的段落原位写入另一个文件。 |
 | [写作助手](#写作助手) | 润色（写上要求就按要求修改）、提问、仿写新段落、生成图表（LaTeX 代码、PDF 图或可编辑的 PPT 图，可以临摹一张图或仿照它的风格）、语法修复，或改写某段译文让原文随之修改。任务在后台运行，由你决定是否采纳，LaTeX 论文中采纳会先由模型调整、编译检查再写入。 |
 | [我的素材](#我的素材) | 与 research-builder 的 `materials/` 相同的文件夹。你的论文给出仿写的文风，你的图和论文可以作为参照样例，你的图标用在 PPT 图里。 |
 | [模板](#模板) | 内置 VLDB（PVLDB 2027）、ICLR 2027 和 IEEE TII。可以把项目文件夹或 `.zip` 导入为模板，把项目导出为模板，打开任意 LaTeX 文件夹。 |
-| [模型接口](#配置模型接口) | OpenAI 兼容的 Chat Completions（OpenAI、DeepSeek、通义千问、Kimi、OpenRouter、Ollama 等本地服务）、OpenAI Responses 接口和 Anthropic Messages 接口，附带预设，也可以配置第三方服务。翻译和写作助手可以用不同的接口。 |
+| [模型接口](#配置模型接口) | OpenAI 兼容的 Chat Completions（OpenAI、DeepSeek、通义千问、Kimi、OpenRouter、Ollama 等本地服务）、OpenAI Responses 接口和 Anthropic Messages 接口，附带分组的预设，也可以配置第三方服务，或者[从 ccauth 一键导入](#从-ccauth-导入)。翻译和写作助手可以用不同的接口。 |
 | [号池](#号池与第三方接口) | 每个接口可以挂多个命名的密钥，按每个密钥的并发上限均匀使用，限流时换号，可以原位换上新密钥，可以导入和导出到文件。 |
 | [请求日志](#请求日志) | 记录每次请求发出的模型、推理强度和服务等级，以及服务端声明的实际值，还有耗时、token 和所用密钥。 |
 | [版本更新](#版本更新) | 软件内可以安装 GitHub 上发布的任意版本，包括预发布的分支构建和旧版本。 |
@@ -84,10 +86,22 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 
 1. 打开**设置**（`⌘,`），选择「+ 添加接口…」，再选一个预设。
 2. 核对 Base URL 和模型。保存密钥后，「列出模型」可以获取可用模型。
-3. 粘贴一个或多个密钥（每行一个，或者一行名称、下一行密钥），点「添加接口」。密钥保存在系统钥匙串中，之后不再显示。
+3. 粘贴一个或多个密钥（每行一个，或者一行名称、下一行密钥），点「添加接口」。密钥保存在本机的 BiWrite 设置文件夹中，只随请求发给所属的接口，之后不再显示。在「设置」中取消「密钥存本机文件，不用钥匙串」后改存系统钥匙串。
 4. 「测试」向模型问一个随机的小问题，显示问题和回答，例如「用一句话形容熊猫」。号池里每个密钥的「测试」也是这样。单选按钮选中的接口负责翻译。「写作助手」一节选择润色和提问所用的接口，可以让快速模型负责翻译，更强的模型负责写作。
 5. 「请求节奏」中，「每次请求的段落数」（1 到 8）把多个新段落合并成一次请求，「并行请求数」可以跟随号池（密钥数 × 每个密钥的并发）或手动设置。
-6. 「界面语言」在英文和中文之间切换界面。
+6. 「界面语言」在英文和中文之间切换界面，「正文字号」调整原文区和译文区的字号（`⌘+`、`⌘-`，`⌘0` 恢复默认，Windows 上用 Ctrl）。
+
+### 从 ccauth 导入
+
+[ccauth](https://github.com/qzkinhit/ccauth) 是开源的接口账号管理工具，支持 macOS 和 Windows，可以集中保存各个站点的地址和密钥，并检测可用的模型。装好 ccauth 并添加站点后，BiWrite 可以一次导入多个接口。
+
+1. 从 [ccauth 的发布页](https://github.com/qzkinhit/ccauth/releases/latest)下载安装，在其中添加站点。
+2. 在 BiWrite 的**设置**中点「从 ccauth 导入」。ccauth 检测可用的项已经勾选，可以增减。
+3. 点「导入」。BiWrite 对勾选的每一项发一次真实请求，只导入测试通过的密钥。
+
+不支持 BiWrite 的站点、无效的密钥和额度不足的密钥不会导入，列表中逐行写明原因。地址、接口类型和模型都相同的站点合并为一个接口，密钥进入同一个号池。已有的接口和当前的选择保持不变。没有安装 ccauth 时，也可以选择它的导出文件。
+
+![从 ccauth 导入接口](docs/images/zh/ccauth-import.jpg)
 
 ## 双语编辑
 
@@ -98,6 +112,19 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 * 中文文件打开后以中文为原文，翻译成英文，PDF 和导出的 `.tex` 都按文件本身的语言处理。中英混合的文档判断错了，可以在**全部**菜单中改正，左侧文字明显是另一种语言时，点「EN ⇄ 中」也会直接改正。
 * **保存**（`⌘S`）把文件本身的语言写回文件，编辑另一种语言时由译文组成。**另存为**（`⌘⇧S`）默认建议一个不重名的文件名，例如 `paper-2.tex`，原文件保持不变。软件内的修改，包括写作助手的采纳和还原，都只作用于编辑器里的内容，只有保存或另存为才写入本地文件。本地文件在编辑期间被别处改过时，保存会先询问，提示里的「查看差异」逐行显示两边的不同，只供查看。
 
+## 文件与大纲
+
+![左侧栏显示文件树和整篇论文的大纲](docs/images/zh/sidebar.jpg)
+
+用工具栏最左边的按钮或 `⌘⇧E`（Ctrl+Shift+E）打开左侧栏。
+
+* **文件**：点 `.tex` 文件即在编辑器中打开，点图片等其他文件则在访达或资源管理器中显示它的位置。
+* **只看论文**：默认勾选，隐藏备份、草稿文件夹、编译生成的 PDF 和无关文件，论文引用到的文件始终显示。鼠标移到文件夹上，点右侧的眼睛图标可以手动隐藏它，取消勾选后可以恢复。隐藏只影响显示，不改动磁盘上的文件。
+* **大纲**：「章节」按阅读顺序列出主文件和它引入的各个文件的标题，「图表」列出全文的图和表。点其中一项，编辑器打开它所在的文件并跳到对应位置。大纲随输入更新，并标出光标所在的一节。
+* Markdown 文件没有文件树，大纲显示它的各级标题。
+
+左侧栏的宽度和上下两部分的高度可以拖动，双击分隔线恢复默认。
+
 ## LaTeX 论文
 
 ![点击 PDF 中的句子，源码中对应的句子被选中](docs/images/zh/pdf-click.jpg)
@@ -105,12 +132,13 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 * 用**打开**选 `.tex` 文件，或者**新建**后选「打开 LaTeX 文件夹…」按主文件打开项目。多文件项目在标题栏列出文件，主文件通过 `\input` 和 `\include` 链、`% !TEX root = …` 注释，以及并列的 `sections_en/` 与 `sections_zh/` 文件夹确定。
 * 编辑器里 `\input`、`\include` 引入的项目文件，文件名后有一个 ↗，点它或按住 ⌘ 点文件名即打开那个文件。打开某一节时，标题栏多一个「主文件」按钮，点击回到主文件。
 * 多文件项目的译文页签右上角可以在「本文件」和「全文」之间切换。「全文」按主文件的引入顺序显示整篇论文，嵌套几层都可以。其他文件的段落用配对的中文文件或缓存中的译文，没有译文的段落以浅色原文显示，查看不会发出翻译请求。点其中一段，左侧打开那个文件并选中这一段。
+* **翻译整篇论文**：工具栏**全部**菜单中的「翻译整篇论文」在后台翻译项目的全部文件，跳过已有译文的段落，切换文件不会打断，可以随时停止和继续。
 * **PDF** 页签用 `⌘B` 编译，每次保存后也会编译（设置中的「保存 .tex 文件后自动编译」）。错误和警告显示在 PDF 上方，点击跳到对应行。文档有错误时也会生成 PDF。列表右上角的「收起」把它收起，点编译结果可以再展开。「复制日志」把全部问题和编译输出复制到剪贴板。
 * **下载文中引用的图片**：文中引用的图片还不在磁盘上、而文中写了它的网址（注释里的下载命令、链接或宏参数里，网址以这个文件名结尾）时，PDF 上方会列出这些图片，点「下载到论文文件夹」即下载并重新编译。只下载图片和 PDF，只存进论文文件夹，不覆盖已有文件。
 * **不保存也能编译**：`⌘B` 编译编辑器里现在的内容。未保存的修改写到论文旁边的 `.biwrite/` 缓存文件夹中编译，本地的 `.tex` 文件保持上次保存的内容，直到你点保存。写作助手生成的图片文件也先放在这里，保存时才写到论文的图片文件夹。
 * **点击 PDF 中的句子**：该句的源码被选中，位于其他文件时 BiWrite 会打开那个文件。旁边的小菜单提供「润色」「润色…」和「提问…」，「润色…」打开写作助手先写要求。
 * `⌘⌥J`（Ctrl+Alt+J）在 PDF 中高亮光标所在段落。右侧显示译文时，则在译文中标出光标所在的句子。点译文中的某一句，左侧选中原文中对应的那一句。
-* **英文和中文 PDF**：「中文」开关用 XeLaTeX 和 `ctex` 由译文编译中文 PDF（尚未翻译的段落保持英文）。「另存 PDF…」和「导出中文 .tex…」保存副本。
+* **英文和中文 PDF**：「中文」开关用 XeLaTeX 和 `ctex` 由译文编译中文 PDF（尚未翻译的段落保持英文）。「另存 PDF…」和「导出中文 .tex…」保存副本。PDF 可以用触控板双指缩放，或者按住 Ctrl 滚动滚轮缩放。
 * **多文件项目的中文 PDF**：打开哪个文件都编译整篇论文的中文。项目有自己的中文主文件（例如 `main_zh.tex`，或用「导入译文」与英文主文件配对过的文件），并且它引入了这一节或这一节的中文文件时，直接编译它。其余情况下，其余各节优先用与它配对的中文文件，其次用缓存中已有的译文，不为此发出新的翻译请求。点击中文 PDF 会打开对应的英文章节并选中那一段。
 
 ### 模板
@@ -144,6 +172,7 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
   生成的文件在保存时写到论文其他图片所在的文件夹，结果卡片上的「另存为」可以另存 PDF、PPT 或 PNG。
 * **参照图片**：做图表时，「参照样例」中的每张图片可以选「临摹」或「仿风格」。「临摹」把图片当作本文这张图的草稿，照着重画，并按正文核对其中的文字、符号、公式和步骤，改正不一致之处并在改动说明中逐条列出（「上下文」选「全文」时按整篇论文核对）。「仿风格」把图片当作其他论文的图，只学它的版式、配色、线条和箭头，内容来自你的正文和要求。
 * **语法修复**编译文档，把 TeX 报告的错误连同所在行交给模型，给出能让文档编译通过的改动，最多三轮。改动以差异显示，由你决定是否采纳。
+* **译文 PDF 修复**诊断译文 PDF 的编译错误，在缓存文件夹中编译验证，逐条列出译文的修改建议供你勾选。原文不会被修改。
 * **按译文改**在输入框中预填这一段的中文。改写中文后运行，英文以最小改动修订为相同的意思。每个已翻译段落上的铅笔按钮可以直接进入这个操作。
 * 「上下文」可选只发送目标段落、含前后段或整篇论文。「参照样例」可以添加文字、文件（`.tex`、`.md`、`.txt`）、图片，或者用「+ 素材」从[素材文件夹](#我的素材)中选论文和图。
 
@@ -262,6 +291,7 @@ the toolbar opens it on GitHub.
 * [Install](#install)
 * [Set up a model provider](#set-up-a-model-provider)
 * [Bilingual editing](#bilingual-editing)
+* [Files and outline](#files-and-outline)
 * [LaTeX papers](#latex-papers)
 * [An existing Chinese version](#an-existing-chinese-version)
 * [Writing assistant](#writing-assistant)
@@ -277,12 +307,13 @@ the toolbar opens it on GitHub.
 | Area | What you get |
 |---|---|
 | [Bilingual editing](#bilingual-editing) | English on the left, Chinese on the right (or the other way round with `EN ⇄ 中`). Only edited paragraphs are translated again, revised from their previous translation. Math, citations, references, labels, URLs and comments reach the model as placeholders and come back byte for byte. A Chinese file opens as the Chinese side, and swapping before everything is translated fills in the rest as it arrives. |
+| [Files and outline](#files-and-outline) | A sidebar with the project's file tree above and the sections, figures and tables of the whole paper below. A click goes there. *Paper only* hides backups, intermediate and unrelated files. |
 | [LaTeX](#latex-papers) | Compiles with your TeX distribution (latexmk, pdfLaTeX, XeLaTeX or LuaLaTeX, as the project's `latexmkrc` or packages ask). Unsaved edits compile in a cache folder, and the file on disk stays as last saved. The PDF shows in the right pane, a click in the PDF selects the sentence in the source, `⌘⌥J` shows the cursor's place in the PDF, and problems link to their lines. A Chinese PDF is built from the translation. |
 | [Your own Chinese version](#an-existing-chinese-version) | `paper.tex` with `paper_zh.tex`, or `sections_en/` with `sections_zh/`, pair up paragraph by paragraph. Your Chinese becomes the translation with no requests, and saving writes each edited paragraph into the other file in place. |
 | [Writing assistant](#writing-assistant) | Polish (as you ask, when you write a request), ask, write new paragraphs in the manner of a reference, write figures or tables (LaTeX code, a PDF picture or an editable PowerPoint diagram, traced from an image or in the style of one), fix LaTeX errors, or rewrite a paragraph's translation and let the paragraph follow. Jobs run in the background, you decide what is applied, and in a LaTeX paper *Accept* has the model fit the result and compiles before it applies. |
 | [My materials](#my-materials) | The folders of research-builder's `materials/`. Your papers give the voice to write in, your figures and papers serve as references, and your icons go into PowerPoint figures. |
 | [Templates](#templates) | VLDB (PVLDB 2027), ICLR 2027 and IEEE TII built in. Import a project folder or a `.zip` as a template, export a project as one, open any LaTeX folder. |
-| [Model providers](#set-up-a-model-provider) | OpenAI-compatible Chat Completions (OpenAI, DeepSeek, Qwen, Kimi, OpenRouter, local servers such as Ollama), the OpenAI Responses API and the Anthropic Messages API, with presets, third-party services included. Translation and the assistant can use different providers. |
+| [Model providers](#set-up-a-model-provider) | OpenAI-compatible Chat Completions (OpenAI, DeepSeek, Qwen, Kimi, OpenRouter, local servers such as Ollama), the OpenAI Responses API and the Anthropic Messages API, with grouped presets, third-party services included, or [imported from ccauth](#import-from-ccauth) in one go. Translation and the assistant can use different providers. |
 | [Key pools](#key-pools-and-third-party-apis) | Many named keys per provider, used evenly with a per-key limit, failover on rate limits, a new key in place of an old one, import and export to a file. |
 | [Request log](#request-log) | Every model request with the model, reasoning effort and service tier that were sent and the ones the server declared, timings, tokens and the key used. |
 | [Updates](#updates) | Any GitHub release can be installed from inside the app, pre-releases (branch builds) and older versions included. |
@@ -321,8 +352,10 @@ it the PowerPoint file alone is made.
 2. Check the base URL and model. *List models* fetches the models once a key
    is saved.
 3. Paste one key, or several (one per line, or a name on one line and its key
-   on the next), and click *Add provider*. Keys go into the system keychain
-   and are never shown again.
+   on the next), and click *Add provider*. Keys stay in BiWrite's
+   settings folder on this computer, are sent only to their own provider,
+   and are not shown again. Clear *Keep API keys on this computer, without the keychain* in
+   Settings to keep them in the system keychain instead.
 4. *Test* asks the model a small question drawn at random and shows the
    question with its answer, as *Test* on a key of the pool does. The radio
    button makes the provider the one that translates. *Writing assistant* chooses the provider for
@@ -331,7 +364,31 @@ it the PowerPoint file alone is made.
 5. Under *Requests*, *Paragraphs per request* (1 to 8) puts several new
    paragraphs into one request, and *Parallel requests* follows the key pool
    (keys × requests per key) or a number you set.
-6. *Language* switches the interface between English and Chinese.
+6. *Language* switches the interface between English and Chinese. *Text size*
+   sets the size of the source and translation panes (`⌘+`, `⌘-`, and `⌘0`
+   for the default, with Ctrl on Windows).
+
+### Import from ccauth
+
+[ccauth](https://github.com/qzkinhit/ccauth) is an open-source manager for
+API accounts on macOS and Windows. It keeps the address and key of each site
+in one place and checks which models are available. With your sites in ccauth,
+BiWrite imports several providers at once.
+
+1. Install ccauth from [its releases](https://github.com/qzkinhit/ccauth/releases/latest)
+   and add your sites there.
+2. In BiWrite's **Settings**, click *Import from ccauth*. The rows ccauth found
+   available are already selected, and you can change the selection.
+3. Click *Import*. BiWrite sends one real request for each selected row and
+   imports only the keys that pass.
+
+Sites that do not support BiWrite, invalid keys and keys without quota are
+not imported, and each row gives the reason. Sites with the same address, API
+type and model become one provider with their keys in one pool. Your existing
+providers and current choices stay as they are. Without ccauth on this
+computer, a file exported from it can be chosen instead.
+
+![Importing providers from ccauth](docs/images/en/ccauth-import.jpg)
 
 ## Bilingual editing
 
@@ -365,6 +422,28 @@ it the PowerPoint file alone is made.
   edited, saving asks first, and *Show the changes* in the notice shows the
   two versions line by line, for you to look at.
 
+## Files and outline
+
+![The sidebar with the file tree and the outline of the whole paper](docs/images/en/sidebar.jpg)
+
+The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
+
+* **Files.** A click on a `.tex` file opens it in the editor. A click on a
+  picture or another file shows it in Finder or Explorer.
+* **Paper only** is on by default. It hides backups, draft folders, compiled
+  PDFs and unrelated files, and always shows the files the paper uses. The
+  eye button on a folder hides it by hand, and with the box cleared the same
+  button shows it again. This changes only what the tree shows, and no file
+  on disk is touched.
+* **Outline.** *Sections* lists the headings of the main file and of every
+  file it includes, in reading order. *Figures* lists those of the
+  whole paper. A click opens the file and goes to the place. The outline
+  follows your typing and marks the section with the cursor.
+* A Markdown file has no file tree, and the outline shows its headings.
+
+The sidebar's width and the height of its two parts can be dragged, and a
+double click on a divider restores the default.
+
 ## LaTeX papers
 
 ![A click in the PDF selects the sentence in the source](docs/images/en/pdf-click.jpg)
@@ -383,6 +462,10 @@ it the PowerPoint file alone is made.
   words in a faint colour, and looking requests nothing. A click on one opens
   its file with that paragraph selected. With a
   section open, *Main file* in the title bar goes back to the main file.
+* **Translate whole paper**, in the **All** menu of the toolbar, translates
+  every file of the project in the background and skips paragraphs already
+  translated. Switching files does not interrupt it, and it can be stopped
+  and resumed at any time.
 * The **PDF** tab compiles with `⌘B` and after every save (Settings,
   *Compile after saving a .tex file*). Errors and warnings appear above the
   PDF and open their line. A document with errors still gets its PDF. *Fold*
@@ -410,6 +493,7 @@ it the PowerPoint file alone is made.
 * **English and Chinese PDFs.** The *Chinese* switch builds the Chinese PDF
   from the translation with XeLaTeX and `ctex` (paragraphs not translated
   yet stay English). *Save PDF as…* and *Export Chinese .tex…* save copies.
+  Pinch on the trackpad, or hold Ctrl and turn the wheel, to zoom the PDF.
 * **The Chinese PDF of a project of several files** is the whole paper,
   whichever file is open. A Chinese main file of the project's own
   (`main_zh.tex`, or one paired with the main file by *Pair*) that includes
@@ -487,6 +571,9 @@ paragraph at the cursor, as the editor shows it, saved or not:
 * **Fix** compiles the document, gives TeX's errors with their lines to the
   model, and offers the changes that make the document compile, in at most
   three rounds. The changes show as a diff for you to accept.
+* **Fix translated PDF** diagnoses the build errors of the translated PDF,
+  checks the repair by a build in the cache folder and lists the changes to
+  the translation for you to select. The source is never modified.
 * **Via translation** fills the box with the paragraph's Chinese. Rewrite the
   Chinese, run it, and the English is revised to say the same, with as little
   change as possible. The pencil on every translated paragraph starts it.

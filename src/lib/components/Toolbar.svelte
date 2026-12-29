@@ -2,6 +2,7 @@
   import type { Session } from "../session.svelte";
   import type { ThemePref } from "../theme";
   import { type MessageKey, t } from "../i18n.svelte";
+  import { roomiest } from "../toolbarFit";
   import { MODE_LABELS, type Mode, type ProjectTranslateView, type ProjectView } from "../types";
 
   interface Props {
@@ -49,6 +50,8 @@
     /** Model requests in flight (badge on the Log button). */
     inflight: number;
     onassistant: () => void;
+    sidebarOpen: boolean;
+    onsidebar: () => void;
     assistOpen: boolean;
     /** Assistant jobs running and waiting for a decision. */
     assistBusy: number;
@@ -89,6 +92,8 @@
     onlog,
     inflight,
     onassistant,
+    sidebarOpen,
+    onsidebar,
     assistOpen,
     assistBusy,
     assistReady,
@@ -176,15 +181,55 @@
     dark: "toolbar.theme.dark",
   };
   const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
+  /** Set the toolbar as roomy as the file name (and its unsaved mark) allows. */
+  function fitted(bar: HTMLElement) {
+    function measure(): void {
+      const title = bar.querySelector<HTMLElement>(".title");
+      const name = bar.querySelector<HTMLElement>(".title .name");
+      // Each way is tried on the bar itself; none is painted before the last.
+      const level = roomiest((level) => {
+        bar.dataset.fit = String(level);
+        if (bar.scrollWidth > bar.clientWidth || (title && title.scrollWidth > title.clientWidth)) return false;
+        if (!name) return true;
+        const least = name.closest(".dirty") ? 74 : 54;
+        return name.getBoundingClientRect().width >= least || name.scrollWidth <= name.clientWidth;
+      });
+      bar.dataset.fit = String(level);
+    }
+    const resized = new ResizeObserver(measure);
+    resized.observe(bar);
+    // Other labels, badges and names; `data-fit` itself is not watched.
+    const changed = new MutationObserver(measure);
+    changed.observe(bar, { subtree: true, childList: true, characterData: true, attributeFilter: ["class"] });
+    document.fonts.addEventListener("loadingdone", measure);
+    measure();
+    return {
+      destroy() {
+        resized.disconnect();
+        changed.disconnect();
+        document.fonts.removeEventListener("loadingdone", measure);
+      },
+    };
+  }
 </script>
 
-<header class="toolbar">
+<header class="toolbar" use:fitted>
   <div class="group">
-    <button class="tool" onclick={onnew} title={t("toolbar.newTitle")}>
+    <button
+      class="tool"
+      class:on={sidebarOpen}
+      aria-pressed={sidebarOpen}
+      aria-label={t("sidebar.toggle")}
+      title={t("sidebar.shortcut", { key: mod === "⌘" ? "⌘⇧E" : "Ctrl+Shift+E" })}
+      onclick={onsidebar}
+    >
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><path d="M6 3v10M2 8h4" /></svg>
+    </button>
+    <button class="tool common" onclick={onnew} title={t("toolbar.newTitle")}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12 5v8.5H4zM9.5 2.5V5H12M8 7.5v4M6 9.5h4" /></svg>
       <span class="smallcaps">{t("toolbar.new")}</span>
     </button>
-    <button class="tool" onclick={onopen} title={t("toolbar.openTitle", { key: `${mod}O` })}>
+    <button class="tool common" onclick={onopen} title={t("toolbar.openTitle", { key: `${mod}O` })}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z" /></svg>
       <span class="smallcaps">{t("toolbar.open")}</span>
     </button>
@@ -192,7 +237,7 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h8v8h-8zM5.5 5.5v-3h8v8h-3" /></svg>
       <span class="smallcaps">{t("toolbar.newWindow")}</span>
     </button>
-    <button class="tool" onclick={onsave} title={t("toolbar.saveTitle", { save: `${mod}S`, saveAs: `${mod}⇧S` })}>
+    <button class="tool common" onclick={onsave} title={t("toolbar.saveTitle", { save: `${mod}S`, saveAs: `${mod}⇧S` })}>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h8l2 2v9H3zM5.5 2.5v3h5v-3M5 13.5v-4h6v4" /></svg>
       <span class="smallcaps">{t("common.save")}</span>
     </button>
@@ -821,58 +866,37 @@
     flex: none;
     white-space: nowrap;
   }
-  /* Narrower windows: icons only (badges stay), secondary actions first, so
-     the file name keeps its room. English labels are longer and give way
-     sooner. */
-  @media (max-width: 1600px) {
-    .title .import span.smallcaps {
-      display: none;
-    }
+  .tool, .mode, .swap {
+    white-space: nowrap;
+    flex: none;
   }
-  @media (max-width: 1900px) {
-    :global(:root:lang(en)) .tool.secondary span.smallcaps {
-      display: none;
-    }
-  }
-  @media (max-width: 1560px) {
-    .tool.secondary span.smallcaps {
-      display: none;
-    }
-  }
-  @media (max-width: 1400px) {
-    :global(:root:lang(en)) .tool span.smallcaps {
-      display: none;
-    }
-  }
-  @media (max-width: 1240px) {
-    .tool span.smallcaps {
-      display: none;
-    }
-  }
-  .mode .short {
+  .mode .short,
+  .toolbar:global([data-fit]):not([data-fit="0"]) .title .import span.smallcaps,
+  .toolbar:global(:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"], [data-fit="6"])) .tool.secondary span.smallcaps,
+  .toolbar:global([data-fit="3"]) .tool.common span.smallcaps,
+  .toolbar:global(:is([data-fit="4"], [data-fit="5"], [data-fit="6"])) .tool span.smallcaps,
+  .toolbar:global(:is([data-fit="5"], [data-fit="6"])) .mode .long,
+  .toolbar:global([data-fit="6"]) .sep {
     display: none;
   }
-  @media (max-width: 1100px) {
-    .mode .long {
-      display: none;
-    }
-    .mode .short {
-      display: inline;
-    }
-    .tool {
-      padding: 0 7px 1px;
-    }
-    .sep {
-      margin: 0 3px;
-    }
+  .toolbar:global(:is([data-fit="5"], [data-fit="6"])) .mode .short {
+    display: inline;
   }
-  @media (max-width: 820px) {
-    .toolbar {
-      gap: 6px;
-      padding: 0 8px;
-    }
-    .sep {
-      display: none;
-    }
+  .toolbar:global(:is([data-fit="5"], [data-fit="6"])) .tool {
+    padding: 0 7px 1px;
+  }
+  .toolbar:global([data-fit="5"]) .sep {
+    margin: 0 3px;
+  }
+  .toolbar:global([data-fit="6"]) {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .toolbar:global([data-fit="6"]) .title {
+    gap: 4px;
+  }
+  .toolbar:global([data-fit="6"]) .tool {
+    padding-inline: 4px;
   }
 </style>

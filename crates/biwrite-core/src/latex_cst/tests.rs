@@ -1301,3 +1301,38 @@ fn arxiv_corpus_cst_ab_check() {
         "Round-trip failures: {roundtrip_failures:#?}"
     );
 }
+
+/// A display formula not closed yet (being typed) leaves the formulas of
+/// the paragraphs after it formulas.
+#[test]
+fn an_unclosed_display_formula_ends_with_its_paragraph() {
+    for (open, close) in [("$$", "$$"), ("\\[", "\\]")] {
+        let text = format!(
+            "Before {open} x + y\n\nNext we have {open} a = b {close} here.\n\nLast {open} c = d {close} too.\n"
+        );
+        let spans = spans_latex_cst(&text, None);
+        for formula in ["a = b", "c = d"] {
+            let at = text.find(formula).unwrap();
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| s.range.start <= at && at + formula.len() <= s.range.end),
+                "{open}: {formula} is not protected: {spans:?}"
+            );
+        }
+    }
+}
+
+/// Unclosed brackets inside each other are read in linear time.
+#[test]
+fn nested_unclosed_brackets_stay_fast() {
+    let text = "\\twocolumn[ a\n\n".repeat(26) + "End.\n";
+    let start = std::time::Instant::now();
+    let cst = parse_cst(&text);
+    assert_eq!(cst.reconstruct_text(&text), text);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        start.elapsed()
+    );
+}

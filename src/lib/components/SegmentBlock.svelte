@@ -99,8 +99,8 @@
     if (!box || !(e.target instanceof Node) || !box.contains(e.target)) return null;
     const caret = caretAt(e.clientX, e.clientY);
     if (!caret || !box.contains(caret.node)) return null;
-    const shown = shownText(box);
-    const bounds = sentenceBounds(shown);
+    const { text: shown, atoms } = shownText(box, mode);
+    const bounds = sentenceBounds(shown, atoms);
     if (bounds.length === 0) return null;
     // The character clicked, not the caret's place after it.
     const at = shownOffset(box, caret.node, caret.offset) - charBack(caret.node, caret.offset, e.clientX, e.clientY);

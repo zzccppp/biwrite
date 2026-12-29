@@ -100,6 +100,87 @@ fn project(name: &str, en: &str, zh: &str) -> (PathBuf, PathBuf, PathBuf) {
     (dir, a, b)
 }
 
+/// Unpaired from either of its two files, a manual pair is forgotten.
+#[tokio::test]
+async fn a_manual_pair_is_forgotten_from_either_side() {
+    let (dir, a, b) = project("forget-reverse", EN, ZH);
+    let other = dir.join("translation.tex");
+    std::fs::rename(b, &other).unwrap();
+    let state = app_state(&dir);
+    state
+        .settings()
+        .pairs
+        .insert("else".into(), "another".into());
+    let view = crate::commands::open_path(&state, a.clone()).await.unwrap();
+    pairing::pair_with(
+        &state,
+        view.text,
+        state.engine.document(),
+        a.clone(),
+        other.clone(),
+    )
+    .await
+    .unwrap();
+    pairing::swap(&state, EN.into(), false).unwrap();
+    pairing::close_mirror(state.clone()).await.unwrap();
+    for path in [other, a] {
+        let view = crate::commands::open_path(&state, path).await.unwrap();
+        assert!(
+            view.pair.is_none(),
+            "manual pairing restored after cancellation"
+        );
+    }
+    assert_eq!(state.settings().pairs["else"], "another");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Save As whose document note cannot be stored still moves the pair.
+#[tokio::test]
+async fn a_note_not_saved_does_not_stop_the_pair_from_moving() {
+    let (dir, a, b) = project("note-failure", EN, ZH);
+    let state = app_state(&dir);
+    pairing::open(&state, a.clone(), read(&a), Some((b.clone(), read(&b))));
+    state.set_doc_note("note".into()).unwrap();
+    state.settings().keep_file = true;
+    let new = dir.join("draft.tex");
+    let dest = dir.join("draft_zh.tex");
+    let saved = crate::commands::write_document(&state, new.clone(), EN.into(), Some(dest.clone()))
+        .await
+        .unwrap();
+    assert!(saved.note_save_failed);
+    assert!(saved.mirror.unwrap().written);
+    assert_eq!(state.file().pair.as_ref().unwrap().path, dest);
+    crate::commands::write_document(&state, new, EN.into(), None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(a).unwrap(), EN.as_bytes());
+    assert_eq!(std::fs::read(b).unwrap(), ZH.as_bytes());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Save As beside an unrelated file of the paired file's usual name: the
+/// pair is found again when the new file is opened.
+#[tokio::test]
+async fn a_pair_saved_under_a_numbered_name_is_found_again() {
+    let (dir, a, b) = project("numbered", EN, ZH);
+    let state = app_state(&dir);
+    pairing::open(&state, a.clone(), read(&a), Some((b.clone(), read(&b))));
+    let new = dir.join("draft.tex");
+    let unrelated = dir.join("draft_zh.tex");
+    std::fs::write(&unrelated, "unrelated").unwrap();
+    let dest = pairing::mirror_path_for(&a, &new, &b);
+    crate::commands::write_document(&state, new.clone(), EN.into(), Some(dest.clone()))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "unrelated");
+    let reopened = pairing::mirror_path(&state, &new).unwrap();
+    assert_eq!(
+        reopened.canonicalize().unwrap(),
+        dest.canonicalize().unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 async fn round_trip(dir: &Path, en_path: &Path, zh_path: &Path) {
     let state = app_state(dir);
     let en = std::fs::read_to_string(en_path).unwrap();
@@ -262,6 +343,26 @@ async fn saving_the_other_language_sends_what_waits() {
     settle(&state).await;
     assert!(crate::commands::home_text(&state, edited).is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Everything deleted, then brought back: both files stay as they were.
+#[tokio::test]
+async fn an_undone_deletion_leaves_both_files_as_they_were() {
+    for (en, zh) in [("We measure time.\r\n", "我们测量时间。\r\n"), (EN, ZH)] {
+        let (dir, a, b) = project("undo-all", en, zh);
+        let state = app_state(&dir);
+        pairing::open(&state, a.clone(), read(&a), Some((b.clone(), read(&b))));
+        let original = state.engine.text();
+        state.engine.update(String::new());
+        state.engine.update(original.clone());
+        settle(&state).await;
+        crate::commands::write_document(&state, a.clone(), original, None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(a).unwrap(), en.as_bytes());
+        assert_eq!(std::fs::read(b).unwrap(), zh.as_bytes());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -553,6 +654,37 @@ async fn new_headings_are_left_out_of_the_paired_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// While the other language is edited the text mode stays: divided anew,
+/// the text would no longer lead back to the file.
+#[tokio::test]
+async fn the_mode_stays_while_the_other_language_is_edited() {
+    let (dir, _, _) = project("swap-mode", EN, ZH);
+    let path = dir.join("text.txt");
+    let text = "~~~\nWe measure the response time.\n~~~\n";
+    std::fs::write(&path, text).unwrap();
+    let state = app_state(&dir);
+    pairing::open(&state, path.clone(), read(&path), None);
+    settle(&state).await;
+    let view = crate::commands::swap(&state, text.into(), false).unwrap();
+    assert_ne!(view.text, text);
+    let _ = crate::commands::set_mode(
+        state.clone(),
+        biwrite_core::Mode::Markdown,
+        view.text.clone(),
+        state.engine.document(),
+    )
+    .await;
+    state
+        .sync_text(state.engine.document(), &view.text)
+        .unwrap();
+    let own = crate::commands::home_text(&state, view.text).unwrap();
+    write_document(&state, path.clone(), own, None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A pair keeps its mode, and its own translations can't be retranslated.
 #[tokio::test]
 async fn a_pair_keeps_its_mode_and_its_own_translations() {
@@ -724,4 +856,202 @@ async fn a_paired_file_that_failed_to_save_as_is_created_later() {
     assert_eq!(std::fs::read_to_string(&zh_path).unwrap(), ZH);
     assert!(!state.is_dirty());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const SNIPPET_EN: &str =
+    "\\begin{snippet}\nKeep the prompt short and ask for one action.\n\\end{snippet}\n\n";
+const SNIPPET_ZH: &str = "\\begin{snippet}\n提示词保持简短，只要求一个动作。\n\\end{snippet}\n\n";
+
+/// A pair whose project defines an environment of verbatim text, which the
+/// file alone does not show.
+fn project_with_macros(name: &str) -> (PathBuf, PathBuf, PathBuf, String, String) {
+    let at = "\\begin{equation}";
+    let en = EN.replace(at, &format!("{SNIPPET_EN}{at}"));
+    let zh = ZH.replace(at, &format!("{SNIPPET_ZH}{at}"));
+    let (dir, en_path, zh_path) = project(name, &en, &zh);
+    std::fs::write(
+        dir.join("main.tex"),
+        "\\documentclass{article}\n\\newenvironment{snippet}{\\begin{verbatim}}{\\end{verbatim}}\n\
+         \\begin{document}\n\\input{sections_en/method}\n\\end{document}\n",
+    )
+    .unwrap();
+    (dir, en_path, zh_path, en, zh)
+}
+
+/// Save an edit of the first paragraph: only that one changes in the paired
+/// file.
+async fn edit_and_check(state: &Doc, en_path: &Path, zh_path: &Path, en: &str, zh: &str) {
+    settle(state).await;
+    let edited = en.replace("in three steps", "in three short steps");
+    state.engine.update(edited.clone());
+    settle(state).await;
+    let saved = write_document(state, en_path.to_path_buf(), edited, None)
+        .await
+        .unwrap();
+    assert!(saved.mirror.unwrap().written);
+    let now = std::fs::read_to_string(zh_path).unwrap();
+    assert!(now.contains(SNIPPET_ZH), "a paragraph is gone: {now}");
+    assert_eq!(changed_units(zh, &now), [1], "{now}");
+}
+
+/// The project's macros, read after a pair was opened, never make its
+/// paragraphs look deleted.
+#[tokio::test]
+async fn project_macros_never_delete_paired_paragraphs() {
+    let (dir, en_path, zh_path, en, zh) = project_with_macros("macros");
+    let app = app(&dir);
+    let state = app.state::<Doc>().inner().clone();
+    open_pair(&state, &en_path, &zh_path);
+    settle(&state).await;
+    let view = crate::latex_commands::latex_project(state.clone())
+        .await
+        .unwrap();
+    assert!(view.is_some(), "the project is found");
+    edit_and_check(&state, &en_path, &zh_path, &en, &zh).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A document already using its project's macros takes its paired file's
+/// paragraphs in their places.
+#[tokio::test]
+async fn pairing_a_document_with_project_macros_keeps_paragraphs_in_place() {
+    let (dir, en_path, zh_path, en, zh) = project_with_macros("macros-later");
+    let state = app_state(&dir);
+    pairing::open(&state, en_path.clone(), read(&en_path), None);
+    settle(&state).await;
+    let document = state.engine.snapshot().document;
+    pairing::pair_with(
+        &state,
+        en.clone(),
+        document,
+        en_path.clone(),
+        zh_path.clone(),
+    )
+    .await
+    .unwrap();
+    edit_and_check(&state, &en_path, &zh_path, &en, &zh).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a save answers names the pair as it is now: moved by a Save As, with
+/// the paragraphs added since it was opened.
+#[tokio::test]
+async fn a_save_reports_the_pair_as_it_is_now() {
+    let (dir, en, zh) = project("report", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en, &zh);
+    settle(&state).await;
+    let opened = state.file().pair.as_ref().unwrap().links.len();
+    let (new_en, new_zh) = (
+        dir.join("sections_en/draft.tex"),
+        dir.join("sections_zh/draft.tex"),
+    );
+    let saved =
+        crate::commands::write_document(&state, new_en.clone(), EN.into(), Some(new_zh.clone()))
+            .await
+            .unwrap();
+    let pair = saved.mirror.unwrap().pair.unwrap();
+    assert_eq!(pair.name, "draft.tex");
+    assert_eq!(Path::new(&pair.path), new_zh);
+    assert_eq!(pair.paired, opened);
+
+    let longer = format!("{EN}\nThird, it checks every record again before the model reads it.\n");
+    state.engine.update(longer.clone());
+    settle(&state).await;
+    let saved = crate::commands::write_document(&state, new_en, longer, None)
+        .await
+        .unwrap();
+    let mirror = saved.mirror.unwrap();
+    assert!(mirror.written, "{mirror:?}");
+    let pair = mirror.pair.unwrap();
+    assert_eq!((pair.paired, pair.units), (opened + 1, opened + 1));
+    assert!(!pair.dirty);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Unpairing waits for a swap or a save under way: in the middle of one, the
+/// window and the app would disagree on what is open.
+#[tokio::test]
+async fn unpairing_waits_for_a_swap_or_save_under_way() {
+    let (dir, en, zh) = project("unpair-turn", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en, &zh);
+    settle(&state).await;
+    let busy = state.save_lock.lock().await;
+    let closing = tokio::spawn(pairing::close_mirror(state.clone()));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(state.file().pair.is_some(), "unpaired in the middle of it");
+    drop(busy);
+    closing.await.unwrap().unwrap();
+    assert!(state.file().pair.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A paragraph deleted and a heading added in one save: the paired file
+/// loses the one and is written, the other is left out as before.
+#[tokio::test]
+async fn a_deletion_reaches_the_paired_file_beside_a_new_heading() {
+    let (dir, en, zh) = project("delete-beside", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en, &zh);
+    settle(&state).await;
+    let gone = "Second, it decides one action per record (Table~\\ref{tab:actions}).\n";
+    assert!(EN.contains(gone));
+    let edited = EN.replace(gone, "\\subsection{Details}\n");
+    state.engine.update(edited.clone());
+    settle(&state).await;
+    let saved = write_document(&state, en, edited, None).await.unwrap();
+    let mirror = saved.mirror.unwrap();
+    assert_eq!((mirror.written, mirror.left_out), (true, 1), "{mirror:?}");
+    assert!(mirror.problem.is_none());
+    let kept = pairing_units(&std::fs::read_to_string(&zh).unwrap());
+    assert_eq!(kept, pairing_units(ZH) - 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A heading moved to another place is left out there, and its translation,
+/// which the author wrote, stays in the paired file to be moved by hand.
+#[tokio::test]
+async fn a_moved_heading_keeps_its_translation_in_the_paired_file() {
+    let en_text = "\\section{Data}\n\nWe use two tables.\n\nThey are small.\n\nThey are clean.\n";
+    let zh_text = "\\section{数据来源}\n\n我们使用两张表。\n\n表的规模小。\n\n表中没有错误。\n";
+    let (dir, en, zh) = project("moved-heading", en_text, zh_text);
+    let state = app_state(&dir);
+    open_pair(&state, &en, &zh);
+    settle(&state).await;
+    let cut = en_text.replace("\\section{Data}\n\n", "");
+    state.engine.update(cut.clone());
+    settle(&state).await;
+    let pasted = cut.replace("They are clean.", "\\section{Data}\n\nThey are clean.");
+    state.engine.update(pasted.clone());
+    settle(&state).await;
+    let saved = write_document(&state, en, pasted, None).await.unwrap();
+    let mirror = saved.mirror.unwrap();
+    let text = std::fs::read_to_string(&zh).unwrap();
+    assert!(text.contains("数据来源"), "{mirror:?}\n{text}");
+    assert!(text.contains("表中没有错误。"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Everything replaced by text with no place in the paired file: that file
+/// is not emptied.
+#[tokio::test]
+async fn a_document_written_anew_does_not_empty_the_paired_file() {
+    let (dir, en, zh) = project("anew", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en, &zh);
+    settle(&state).await;
+    state.engine.update(String::new());
+    let anew = "Another text altogether.\n".to_owned();
+    state.engine.update(anew.clone());
+    settle(&state).await;
+    let saved = write_document(&state, en, anew, None).await.unwrap();
+    let mirror = saved.mirror.unwrap();
+    assert_eq!(mirror.problem, Some(MirrorProblem::Structure), "{mirror:?}");
+    assert_eq!(std::fs::read(&zh).unwrap(), ZH.as_bytes());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn pairing_units(text: &str) -> usize {
+    biwrite_core::pair::units(text, biwrite_core::Mode::Latex).len()
 }

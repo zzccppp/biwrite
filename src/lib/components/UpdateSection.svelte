@@ -16,8 +16,9 @@
   let releases = $state<ReleaseView[] | null>(null);
   let selected = $state<string | null>(null);
   let checking = $state(false);
-  let installing = $state<string | null>(null);
+  let pending = $state(false);
   let progress = $state<UpdateProgress | null>(null);
+  const installing = $derived(pending || !!progress);
   let installed = $state<InstalledView | null>(null);
   let error = $state<string | null>(null);
 
@@ -48,7 +49,8 @@
 
   async function install(): Promise<void> {
     if (!chosen || installing) return;
-    installing = chosen.tag;
+    pending = true;
+    installed = null;
     error = null;
     progress = null;
     try {
@@ -56,7 +58,7 @@
     } catch (err) {
       error = errorMessage(err);
     } finally {
-      installing = null;
+      pending = false;
     }
   }
 
@@ -80,9 +82,18 @@
   onMount(() => {
     let off: (() => void) | undefined;
     let disposed = false;
-    void updateIpc.onProgress((p) => (progress = p)).then((fn) => {
-      if (disposed) fn();
-      else off = fn;
+    let revision = 0;
+    void updateIpc.onProgress((p) => {
+      revision++;
+      progress = p;
+    }).then(async (fn) => {
+      if (disposed) return fn();
+      off = fn;
+      const before = revision;
+      const current = await updateIpc.progress();
+      if (!disposed && revision === before) progress = current;
+    }).catch((err) => {
+      if (!disposed) error = errorMessage(err);
     });
     return () => {
       disposed = true;
@@ -152,7 +163,7 @@
     {/if}
   {/if}
 
-  {#if installing && progress && progress.tag === installing}
+  {#if progress}
     <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax={progress.total} aria-valuenow={progress.received}>
       <span style:width="{Math.min(100, (progress.received / Math.max(1, progress.total)) * 100)}%"></span>
     </div>

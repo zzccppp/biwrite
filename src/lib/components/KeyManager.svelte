@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modal } from "../modal";
   import { onMount } from "svelte";
   import { count, type MessageKey, t } from "../i18n.svelte";
   import { errorMessage, settingsIpc } from "../ipc";
@@ -297,7 +298,7 @@
 
   async function setLimits(patch: { keyConcurrency?: number | null; maxRetries?: number | null }): Promise<void> {
     const { hasKey: _h, keyCount: _c, keyNames: _n, builtin: _b, needsKey: _k, ...config } = provider;
-    const view = await act("limits", () => settingsIpc.saveProvider({ ...config, ...patch }));
+    const view = await act("limits", async () => (await settingsIpc.saveProvider({ ...config, ...patch }))[0]);
     if (view) onchange(view);
   }
 
@@ -348,7 +349,7 @@
 <svelte:window onkeydowncapture={onKeydown} />
 
 <div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="keys-title">
+<div use:modal class="sheet" role="dialog" aria-modal="true" aria-labelledby="keys-title">
   <header>
     <h2 id="keys-title" class="smallcaps">{t("keys.title")}</h2>
     <span class="count">

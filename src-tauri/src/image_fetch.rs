@@ -134,6 +134,41 @@ fn folders(dir: &Path, root_text: &str) -> Vec<PathBuf> {
     out
 }
 
+/// The parts of a relative name or an address, the last first.
+fn from_the_end(path: &str) -> impl Iterator<Item = &str> {
+    path.rsplit('/').filter(|part| !matches!(*part, "" | "."))
+}
+
+/// The address among `urls` of the picture `name`: the one that ends as
+/// `name` does, folders included, else the one of the same file name that
+/// is no other picture's of `names`. `None` when several could be meant.
+fn address_of<'a>(name: &str, names: &[String], urls: &[&'a str]) -> Option<&'a str> {
+    let path = |url: &'a str| url.split(['?', '#']).next().unwrap_or(url);
+    let ends_as = |url: &'a str, name: &str| {
+        let mut parts = from_the_end(path(url));
+        from_the_end(name).all(|part| parts.next() == Some(part))
+    };
+    let file = from_the_end(name).next()?;
+    let own: Vec<&str> = urls.iter().copied().filter(|u| ends_as(u, name)).collect();
+    let found = if own.is_empty() {
+        let others = |url: &'a str| names.iter().any(|n| n != name && ends_as(url, n));
+        urls.iter()
+            .copied()
+            .filter(|u| url_file(u) == file && !others(u))
+            .collect()
+    } else {
+        own
+    };
+    // The same picture at two addresses (a page and its raw file) has the
+    // same folder in both.
+    let place = |url| from_the_end(path(url)).take(2).collect::<Vec<_>>();
+    let first = *found.first()?;
+    found
+        .iter()
+        .all(|url| place(url) == place(first))
+        .then_some(first)
+}
+
 /// The pictures `text` (the open document of a project with root text
 /// `root_text`, TeX running in `dir`) names that no folder TeX looks in
 /// has, each with the web address the document gives for it.
@@ -143,16 +178,16 @@ pub(crate) fn missing(dir: &Path, root_text: &str, text: &str) -> Vec<MissingIma
         .chain(addresses(root_text))
         .collect();
     let looked = folders(dir, root_text);
-    named(text)
-        .into_iter()
+    let names = named(text);
+    names
+        .iter()
         .filter(|name| stays_inside(name))
         .filter(|name| !looked.iter().any(|f| f.join(name).exists()))
         .filter_map(|name| {
-            let base = name.rsplit('/').next().unwrap_or(&name).to_owned();
-            let url = urls.iter().find(|u| url_file(u) == base)?;
+            let url = address_of(&name, &names, &urls)?;
             Some(MissingImage {
                 file: name.trim_start_matches("./").to_owned(),
-                url: (*url).to_owned(),
+                url: url.to_owned(),
             })
         })
         .collect()
@@ -268,6 +303,24 @@ mod tests {
 \\includegraphics{figures/nowhere.png}\n\
 % \\includegraphics{commented.png} https://raw.example.org/commented.png\n\
 \\end{document}\n";
+
+    /// Pictures of the same file name in different folders each get their own
+    /// address, and none when it cannot be told which is meant.
+    #[test]
+    fn pictures_of_one_name_get_their_own_addresses() {
+        let dir = std::env::temp_dir().join(format!("biwrite-paths-{}", std::process::id()));
+        let text = "\\includegraphics{a/plot.png}\r\n\\includegraphics{b/plot.png}\r\n";
+        let urls = "% https://example.org/a/plot.png?q=1 https://example.org/b/plot.png";
+        let found = missing(&dir, urls, text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].url, "https://example.org/a/plot.png?q=1");
+        assert_eq!(found[1].url, "https://example.org/b/plot.png");
+        assert!(missing(&dir, urls, r"\includegraphics{plot.png}").is_empty());
+        assert_eq!(
+            missing(&dir, "% https://example.org/a/plot.png", text).len(),
+            1
+        );
+    }
 
     #[test]
     fn pictures_not_on_disk_are_found_with_their_addresses() {

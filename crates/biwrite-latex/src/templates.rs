@@ -72,7 +72,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> TemplateError + '_ {
 }
 
 /// Build output and editor files that never belong in a template.
-const SKIP_EXTENSIONS: &[&str] = &[
+pub(crate) const SKIP_EXTENSIONS: &[&str] = &[
     "aux",
     "log",
     "out",
@@ -109,7 +109,7 @@ const SKIP_EXTENSIONS: &[&str] = &[
     "biwrite-tmp",
     "zip",
 ];
-const SKIP_DIRS: &[&str] = &[
+pub(crate) const SKIP_DIRS: &[&str] = &[
     "node_modules",
     "target",
     "build",

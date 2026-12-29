@@ -13,6 +13,7 @@ import {
   type Place,
   reapplyInstruction,
   revertChange,
+  questionPlace,
   uniqueIndex,
 } from "./assistText.ts";
 
@@ -116,6 +117,20 @@ test("assist: a follow-up never asks about the paragraph that took a deleted tex
   const [, gone] = edit(doc, place, { from: 0, to: 14 });
   assert.equal(gone.from, gone.to);
   assert.equal(askedAbout(gone), null);
+});
+
+test("assist: a question finds its text again in a document changed elsewhere", () => {
+  const text = "First.\n\nAsked about.\n\nLast.";
+  const place = { from: 8, to: 20 };
+  assert.deepEqual(questionPlace(place, "Asked about.", text), place);
+  // A paragraph was put before it by another program.
+  assert.deepEqual(questionPlace(place, "Asked about.", `New.\n\n${text}`), { from: 14, to: 26 });
+  assert.equal(questionPlace(place, "Asked about.", "First.\n\nRewritten here.\n\nLast."), null);
+  assert.equal(questionPlace(place, "Asked about.", "Asked about.\n\nAsked about."), null);
+  // The same words twice, one of them where it was.
+  assert.deepEqual(questionPlace(place, "Asked about.", `${text}\n\nAsked about.`), place);
+  // Deleted before the document was left: found by nothing here.
+  assert.deepEqual(questionPlace({ from: 40, to: 40 }, "", text), { from: text.length, to: text.length });
 });
 
 test("assist: accepting a figure again adds only the packages not loaded yet", () => {

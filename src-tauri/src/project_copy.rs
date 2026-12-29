@@ -42,10 +42,16 @@ fn root_of(path: &Path) -> PathBuf {
     latex::root_for(path, &text).map_or_else(|_| path.to_path_buf(), |r| canonical(&r))
 }
 
-async fn bundle_of(roots: Vec<PathBuf>) -> CommandResult<latex::Bundle> {
+async fn bundle_of(
+    roots: Vec<PathBuf>,
+    edited: Option<(PathBuf, String)>,
+) -> CommandResult<latex::Bundle> {
     tokio::task::spawn_blocking(move || {
         let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-        latex::bundle(&roots)
+        let edited = edited
+            .as_ref()
+            .map(|(p, text)| (p.as_path(), text.as_str()));
+        latex::bundle(&roots, edited)
     })
     .await
     .map_err(|e| CommandError::Task(e.to_string()))?
@@ -90,7 +96,7 @@ pub async fn save_project_as(
     let own = home_text(&state, text)?;
     // As the text was taken (fills may land during the dialog and the copy).
     let other_language = state.left_in_other_language();
-    let bundle = paper_bundle(&state).await?;
+    let bundle = paper_bundle(&state, &own).await?;
     let Some(dest) = files::pick_new_folder(&app, &window, &title, &suggested(&bundle.base)).await
     else {
         return Ok(None);
@@ -103,13 +109,14 @@ pub async fn save_project_as(
     Ok(Some(copy))
 }
 
-/// The files the open paper needs, its paired file's included.
-pub(crate) async fn paper_bundle(state: &Document) -> CommandResult<latex::Bundle> {
+/// The files the open paper needs with the document's own text being `own`,
+/// its paired file's included.
+pub(crate) async fn paper_bundle(state: &Document, own: &str) -> CommandResult<latex::Bundle> {
     let project = project(state)?;
     let mirror = state.file().pair.as_ref().map(|p| canonical(&p.path));
     let mut roots = vec![project.root.clone()];
     roots.extend(mirror.as_deref().map(root_of));
-    bundle_of(roots).await
+    bundle_of(roots, Some((project.path, own.to_owned()))).await
 }
 
 /// [`save_project_as`] into `dest`, the document's own text being `own`.
@@ -173,7 +180,10 @@ pub async fn latex_export_project(
     title: String,
 ) -> CommandResult<Option<ProjectCopy>> {
     let (name, body, whole) = translation_tex(&state, text, document)?;
-    let bundle = bundle_of(vec![project(&state)?.root]).await?;
+    let project = project(&state)?;
+    // What the translation names, with files the last save did not yet.
+    let edited = (whole.clone().unwrap_or(project.path), body.clone());
+    let bundle = bundle_of(vec![project.root], Some(edited)).await?;
     let Some(dest) = files::pick_new_folder(&app, &window, &title, &suggested(&bundle.base)).await
     else {
         return Ok(None);

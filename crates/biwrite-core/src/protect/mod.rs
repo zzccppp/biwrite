@@ -44,13 +44,23 @@ pub const CLOSE: char = '⟧';
 /// Parse a placeholder at the start of `s`: `⟦n⟧`, tolerating spaces inside
 /// the brackets. Returns its byte length and number.
 pub fn placeholder_at(s: &str) -> Option<(usize, usize)> {
+    parse_placeholder(s, &[CLOSE])
+}
+
+pub(crate) fn model_placeholder_at(s: &str) -> Option<(usize, usize)> {
+    parse_placeholder(s, &[CLOSE, OPEN])
+}
+
+fn parse_placeholder(s: &str, closers: &[char]) -> Option<(usize, usize)> {
     let rest = s.strip_prefix(OPEN)?.trim_start_matches(' ');
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 || digits > 6 {
         return None;
     }
     let n = rest[..digits].parse().ok()?;
-    let after = rest[digits..].trim_start_matches(' ').strip_prefix(CLOSE)?;
+    let after = rest[digits..]
+        .trim_start_matches(' ')
+        .strip_prefix(closers)?;
     Some((s.len() - after.len(), n))
 }
 
@@ -189,6 +199,14 @@ impl Protector {
         out
     }
 
+    /// Whether `translation` (text, not placeholders) has every protected
+    /// span as often as the source masked.
+    pub fn kept_in(&self, translation: &str) -> bool {
+        self.spans
+            .iter()
+            .all(|span| translation.matches(span.text.as_str()).count() >= span.expected)
+    }
+
     /// Put the protected texts back and check that each placeholder appears
     /// exactly as often as in the source and that none is unknown.
     ///
@@ -199,7 +217,7 @@ impl Protector {
         if self.spans.is_empty() && !translation.contains(OPEN) {
             return Ok(self.model_text(translation).into_owned());
         }
-        let (out, counts, unknown) = self.substitute(translation);
+        let (out, counts, unknown) = self.substitute(translation, false);
         let mismatched: Vec<Mismatch> = self
             .spans
             .iter()
@@ -229,12 +247,18 @@ impl Protector {
     /// Placeholders that were never sent cannot be restored, so they are an
     /// error.
     pub fn restore_lenient(&self, text: &str) -> Result<(String, RestoreReport), PlaceholderError> {
-        let (out, counts, unknown) = self.substitute(text);
+        let (out, _, unknown) = self.substitute(text, false);
         if !unknown.is_empty() {
             return Err(PlaceholderError {
                 mismatched: Vec::new(),
                 unknown,
             });
+        }
+        let mut counts = vec![0; self.spans.len()];
+        for span in spans_with(&out, self.mode, self.engine, self.preamble.as_ref()) {
+            if let Some(&index) = self.by_text.get(&out[span.range]) {
+                counts[index] += 1;
+            }
         }
         let mut report = RestoreReport::default();
         for (span, found) in self.spans.iter().zip(counts) {
@@ -253,16 +277,12 @@ impl Protector {
         if self.spans.is_empty() {
             return self.model_text(partial).into_owned();
         }
-        let partial = match partial.rfind(OPEN) {
-            Some(p) if is_incomplete(&partial[p + OPEN.len_utf8()..]) => &partial[..p],
-            _ => partial,
-        };
-        self.substitute(partial).0
+        self.substitute(partial, true).0
     }
 
     /// Replace known placeholders; returns the text, per-span counts and
     /// unknown placeholder numbers.
-    fn substitute(&self, text: &str) -> (String, Vec<usize>, Vec<usize>) {
+    fn substitute(&self, text: &str, partial: bool) -> (String, Vec<usize>, Vec<usize>) {
         let mut out = String::with_capacity(text.len() * 2);
         let mut counts = vec![0; self.spans.len()];
         let mut unknown = Vec::new();
@@ -270,7 +290,11 @@ impl Protector {
         while let Some(pos) = rest.find(OPEN) {
             out.push_str(&self.model_text(&rest[..pos]));
             let tail = &rest[pos..];
-            let Some((len, n)) = placeholder_at(tail) else {
+            let Some((len, n)) = model_placeholder_at(tail) else {
+                if partial && is_incomplete(&tail[OPEN.len_utf8()..]) {
+                    rest = "";
+                    break;
+                }
                 out.push(OPEN);
                 rest = &tail[OPEN.len_utf8()..];
                 continue;

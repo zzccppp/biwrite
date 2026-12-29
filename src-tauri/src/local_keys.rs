@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::secrets::SecretStore;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Stored {
     #[serde(default)]
     keys: BTreeMap<String, String>,
@@ -22,6 +22,10 @@ struct Stored {
     /// here: the keychain is not read for them again.
     #[serde(default)]
     checked: BTreeSet<String>,
+    /// Accounts deleted here, to delete from the keychain when it is used
+    /// again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    deleted: BTreeSet<String>,
 }
 
 pub struct KeyFile {
@@ -54,10 +58,13 @@ impl KeyFile {
             Some(stored) => stored,
             empty => empty.insert(self.read()?),
         };
-        let out = change(stored);
-        if write {
-            self.write(stored)?;
+        if !write {
+            return Ok(change(stored));
         }
+        let mut next = stored.clone();
+        let out = change(&mut next);
+        self.write(&next)?;
+        *stored = next;
         Ok(out)
     }
 
@@ -131,6 +138,7 @@ impl SecretStore for KeyFile {
         self.with(true, |s| {
             s.keys.insert(account.to_owned(), secret.to_owned());
             s.checked.insert(account.to_owned());
+            s.deleted.remove(account);
         })
     }
 
@@ -141,6 +149,7 @@ impl SecretStore for KeyFile {
         self.with(true, |s| {
             s.keys.remove(account);
             s.checked.insert(account.to_owned());
+            s.deleted.insert(account.to_owned());
         })
     }
 
@@ -159,15 +168,17 @@ impl SecretStore for KeyFile {
             }
             return Ok(());
         }
-        let keys: Vec<(String, String)> = self.with(false, |s| {
-            s.keys.iter().map(|(a, k)| (a.clone(), k.clone())).collect()
-        })?;
+        let (keys, deleted) = self.with(false, |s| (s.keys.clone(), s.deleted.clone()))?;
         for (account, key) in &keys {
             self.keychain.set(account, key)?;
+        }
+        for account in &deleted {
+            self.keychain.delete(account)?;
         }
         self.with(true, |s| {
             s.keys.clear();
             s.checked.clear();
+            s.deleted.clear();
         })?;
         self.in_file.store(false, Ordering::Release);
         Ok(())
@@ -178,6 +189,58 @@ impl SecretStore for KeyFile {
 mod tests {
     use super::*;
     use crate::secrets::MemoryStore;
+
+    /// What could not be written is not taken for stored, neither at once
+    /// nor by the next write that succeeds.
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        for op in ["set", "delete", "to the keychain"] {
+            let dir = temp("refused");
+            let path = dir.join("keys.json");
+            let store = KeyFile::new(path.clone(), Arc::new(MemoryStore::default()), true);
+            store.set("p", "old").unwrap();
+            // Something in the place of the file it writes first.
+            let taken = path.with_extension("json.tmp");
+            std::fs::create_dir(&taken).unwrap();
+            let done = match op {
+                "set" => store.set("p", "new"),
+                "delete" => store.delete("p"),
+                _ => store.move_keys(false, &[]),
+            };
+            assert!(done.is_err(), "{op}");
+            assert!(store.in_file(), "{op}");
+            assert_eq!(store.get("p").unwrap().as_deref(), Some("old"), "{op}");
+            std::fs::remove_dir(&taken).unwrap();
+            store.set("other", "one").unwrap();
+            let again = KeyFile::new(path, Arc::new(MemoryStore::default()), true);
+            assert_eq!(again.get("p").unwrap().as_deref(), Some("old"), "{op}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A key deleted while the file was used is not back when the keychain,
+    /// which still has it, is used again.
+    #[test]
+    fn a_deleted_key_is_not_back_from_the_keychain() {
+        let dir = temp("deleted");
+        let path = dir.join("keys.json");
+        let keychain = Arc::new(MemoryStore::default());
+        for account in ["p", "p#pool", "other"] {
+            keychain.set(account, "old").unwrap();
+        }
+        let store = KeyFile::new(path.clone(), keychain.clone(), true);
+        for account in ["p", "p#pool"] {
+            store.get(account).unwrap();
+            store.delete(account).unwrap();
+        }
+        // After a restart as well.
+        let store = KeyFile::new(path, keychain, true);
+        store.move_keys(false, &[]).unwrap();
+        assert_eq!(store.get("p").unwrap(), None);
+        assert_eq!(store.get("p#pool").unwrap(), None);
+        assert_eq!(store.get("other").unwrap().as_deref(), Some("old"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("biwrite-keys-{name}-{}", std::process::id()));

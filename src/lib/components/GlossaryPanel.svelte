@@ -1,5 +1,12 @@
 <script lang="ts">
+  import { modal } from "../modal";
   import { onMount, tick } from "svelte";
+  import {
+    finishGlossaryClose,
+    receiveGlossaryClose,
+    type GlossaryChoice,
+    type GlossaryQuestion,
+  } from "../glossaryClose";
   import { count, parts, t } from "../i18n.svelte";
   import { errorMessage, glossaryIpc } from "../ipc";
   import type { GlossaryEntry } from "../types";
@@ -24,7 +31,9 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
   let loaded = $state(false);
-  let confirmClose = $state(false);
+  let confirmClose = $state<"panel" | GlossaryQuestion | null>(null);
+  let queued: GlossaryQuestion | null = null;
+  const locked = $derived(busy || (confirmClose !== null && confirmClose !== "panel"));
   let list = $state<HTMLElement>();
   let nextKey = 0;
 
@@ -49,7 +58,19 @@
   /** Rows rendered at once; a filter finds the rest (glossaries can hold 10,000 terms). */
   const MAX_SHOWN = 300;
 
-  const dirty = $derived(JSON.stringify(toEntries(rows)) !== saved);
+  const current = $derived(JSON.stringify(toEntries(rows)));
+  const dirty = $derived(current !== saved);
+  // Report transitions, and the first edit after a provisional discard.
+  let reported: boolean | undefined = false;
+  $effect(() => {
+    const changed = current !== saved;
+    if (reported === changed) return;
+    reported = changed;
+    glossaryIpc.setDirty(changed).catch((err) => {
+      reported = undefined;
+      error = errorMessage(err);
+    });
+  });
   const termCount = $derived(toEntries(rows).length);
   const matching = $derived.by(() => {
     const q = filter.trim().toLowerCase();
@@ -74,6 +95,11 @@
       error = errorMessage(err);
     } finally {
       busy = false;
+      if (queued) {
+        const question = queued;
+        queued = null;
+        ask(question);
+      }
     }
   }
 
@@ -90,12 +116,15 @@
     rows = rows.filter((r) => r.key !== key);
   }
 
+  async function saveRows(): Promise<void> {
+    const entries = await glossaryIpc.save(toEntries(rows));
+    reported = false;
+    reset(entries);
+    status = count(entries.length, "glossary.saved.one", "glossary.saved.many");
+  }
+
   function save(): Promise<void> {
-    return run(async () => {
-      const entries = await glossaryIpc.save(toEntries(rows));
-      reset(entries);
-      status = count(entries.length, "glossary.saved.one", "glossary.saved.many");
-    });
+    return run(saveRows);
   }
 
   /** Imported terms replace rows with the same term and are added otherwise; nothing is saved yet. */
@@ -127,36 +156,79 @@
 
   /** Unsaved edits are only ever dropped with the explicit Discard button. */
   function close(): void {
-    if (dirty) confirmClose = true;
+    if (busy || confirmClose) return;
+    if (dirty) confirmClose = "panel";
     else onclose();
+  }
+
+  function ask(question: GlossaryQuestion): void {
+    // A save or CSV import in progress can still change the answer.
+    if (busy) queued = question;
+    else if (dirty) confirmClose = question;
+    else void run(() => glossaryIpc.answerClose(question.id, true));
+  }
+
+  function choose(choice: GlossaryChoice): void {
+    const request = confirmClose;
+    if (!request) return;
+    void run(async () => {
+      await finishGlossaryClose(request, choice, {
+        save: saveRows,
+        close: onclose,
+        answer: glossaryIpc.answerClose,
+      });
+      if (choice === "discard" && request !== "panel") reported = undefined;
+      if (confirmClose === request) confirmClose = null;
+    });
   }
 
   function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (confirmClose) confirmClose = false;
+      if (confirmClose) choose("cancel");
       else close();
     } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      if (dirty) void save();
+      if (confirmClose) choose("save");
+      else if (dirty) void save();
     }
   }
 
   onMount(() => {
-    glossaryIpc
-      .get()
-      .then((entries) => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    // Install the window-specific listener before enabling edits.
+    (async () => {
+      try {
+        const off = await glossaryIpc.onClose((question) => {
+          void receiveGlossaryClose(question, glossaryIpc.acknowledgeClose, (received) => {
+            if (!disposed) ask(received);
+          }).catch((err) => {
+            if (!disposed) error = errorMessage(err);
+          });
+        });
+        if (disposed) return off();
+        unlisten = off;
+        const entries = await glossaryIpc.get();
+        if (disposed) return;
         reset(entries);
         loaded = true;
-      })
-      .catch((err) => (error = errorMessage(err)));
+      } catch (err) {
+        error = errorMessage(err);
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+      void glossaryIpc.close();
+    };
   });
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
 <div class="scrim" role="presentation" onclick={close}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="glossary-title">
+<div use:modal class="sheet" role="dialog" aria-modal="true" aria-labelledby="glossary-title">
   <header>
     <h2 id="glossary-title" class="smallcaps">{t("glossary.title")}</h2>
     <span class="count"
@@ -173,13 +245,13 @@
       bind:value={filter}
       aria-label={t("glossary.filterLabel")}
     />
-    <button class="btn" onclick={addRow} disabled={!loaded || busy}>{t("glossary.add")}</button>
+    <button class="btn" onclick={addRow} disabled={!loaded || locked}>{t("glossary.add")}</button>
     <span class="spacer"></span>
-    <button class="btn" onclick={importCsv} disabled={busy || !loaded}>{t("glossary.import")}</button>
+    <button class="btn" onclick={importCsv} disabled={locked || !loaded}>{t("glossary.import")}</button>
     <button
       class="btn"
       onclick={exportCsv}
-      disabled={busy || dirty || !loaded}
+      disabled={locked || dirty || !loaded}
       title={dirty ? t("glossary.exportSaveFirst") : t("glossary.exportTitle")}>{t("glossary.export")}</button
     >
   </div>
@@ -196,7 +268,7 @@
         <input
           class="input term"
           bind:value={row.term}
-          disabled={busy}
+          disabled={locked}
           placeholder={t("glossary.termPlaceholder")}
           aria-label={t("glossary.colTerm")}
           spellcheck="false"
@@ -205,7 +277,7 @@
           class="input zh"
           lang="zh-CN"
           bind:value={row.translation}
-          disabled={row.keep || busy}
+          disabled={row.keep || locked}
           placeholder={row.keep ? t("glossary.keepPlaceholder") : "译名"}
           aria-label={t("glossary.zhLabel")}
         />
@@ -213,13 +285,13 @@
           class="keep"
           type="checkbox"
           bind:checked={row.keep}
-          disabled={busy}
+          disabled={locked}
           aria-label={t("glossary.keepLabel", { term: row.term || t("glossary.termPlaceholder") })}
         />
         <button
           class="remove"
           onclick={() => removeRow(row.key)}
-          disabled={busy}
+          disabled={locked}
           aria-label={t("glossary.removeLabel", { term: row.term || t("glossary.termPlaceholder") })}>✕</button
         >
       </div>
@@ -243,18 +315,17 @@
 
   <footer>
     {#if confirmClose}
-      <p class="warn">{error ?? t("glossary.unsavedChanges")}</p>
+      <p class="warn">
+        {error ?? (confirmClose === "panel"
+          ? t("glossary.unsavedChanges")
+          : t(confirmClose.quit ? "glossary.saveBeforeQuit" : "glossary.saveBeforeClose"))}
+      </p>
       <div class="row">
-        <button class="btn" onclick={() => (confirmClose = false)}>{t("glossary.keepEditing")}</button>
-        <button class="btn danger" onclick={onclose}>{t("glossary.discard")}</button>
-        <button
-          class="btn primary"
-          disabled={busy}
-          onclick={async () => {
-            await save();
-            if (!dirty) onclose();
-          }}>{t("glossary.saveClose")}</button
-        >
+        <button class="btn" disabled={busy} onclick={() => choose("cancel")}
+          >{t(confirmClose === "panel" ? "glossary.keepEditing" : "common.cancel")}</button>
+        <button class="btn danger" disabled={busy} onclick={() => choose("discard")}>{t("glossary.discard")}</button>
+        <button class="btn primary" disabled={busy} onclick={() => choose("save")}
+          >{t(confirmClose === "panel" ? "glossary.saveClose" : "common.save")}</button>
       </div>
     {:else}
       <p class="hint" class:error={!!error}>

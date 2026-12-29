@@ -518,7 +518,7 @@ pub fn read_stored(store: &dyn SecretStore, id: &str) -> Result<Stored, String> 
 /// Make the store hold `stored` for provider `id`: the parts first, then
 /// the first key. Parts after the new ones are deleted up to `stale` (how
 /// far older parts may reach), without reading them.
-fn write_stored(
+pub(crate) fn write_stored(
     store: &dyn SecretStore,
     id: &str,
     stored: &Stored,

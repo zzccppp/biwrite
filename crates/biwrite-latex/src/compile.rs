@@ -117,8 +117,8 @@ pub async fn compile(tc: &Toolchain, job: &Job) -> Result<Compiled, CompileError
     let log_path = out.join(format!("{stem}.log"));
     let deadline = started + job.timeout;
     // The PDF already there (the author's own, or the last build's) is
-    // kept aside, so a build that cannot finish writing a PDF leaves it as
-    // it was instead of a broken one.
+    // kept aside, so a build that cannot finish writing a PDF (stopped
+    // meanwhile, say) leaves it as it was instead of a broken one.
     let pdf_path = out.join(format!("{stem}.pdf"));
     let kept = keep_pdf(&pdf_path);
 
@@ -193,13 +193,7 @@ pub async fn compile(tc: &Toolchain, job: &Job) -> Result<Compiled, CompileError
         }
         _ => Vec::new(),
     };
-    let restored = !complete_pdf(&pdf_path)
-        && kept
-            .as_deref()
-            .is_some_and(|k| std::fs::copy(k, &pdf_path).is_ok());
-    if let Some(k) = &kept {
-        let _ = std::fs::remove_file(k);
-    }
+    let restored = kept.is_some_and(Kept::put_back);
     let pdf = complete_pdf(&pdf_path).then_some(pdf_path);
     let stale = restored || pdf.as_deref().is_some_and(|p| !fresh(p, since));
     let errors = issues.iter().any(|i| i.severity == Severity::Error);
@@ -410,24 +404,62 @@ fn complete_pdf(path: &Path) -> bool {
         && end.windows(5).any(|w| w == b"%%EOF")
 }
 
+/// The PDF there was before a build, copied aside. Dropped, also when the
+/// build is abandoned, it goes back if the build left none that is whole.
+struct Kept {
+    pdf: PathBuf,
+    copy: PathBuf,
+}
+
+impl Kept {
+    /// Whether it went back.
+    fn put_back(self) -> bool {
+        self.restore()
+    }
+
+    fn restore(&self) -> bool {
+        if !self.copy.is_file() || complete_pdf(&self.pdf) {
+            return false;
+        }
+        // As a new file: a tool just killed may still have the broken one open.
+        let _ = std::fs::remove_file(&self.pdf);
+        std::fs::copy(&self.copy, &self.pdf).is_ok()
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.restore();
+        let _ = std::fs::remove_file(&self.copy);
+    }
+}
+
 /// Copy the complete PDF at `pdf` aside, out of the project, for the
 /// length of a build. `None` when there is none to keep.
-fn keep_pdf(pdf: &Path) -> Option<PathBuf> {
-    use std::hash::{Hash, Hasher};
+fn keep_pdf(pdf: &Path) -> Option<Kept> {
     if !complete_pdf(pdf) {
         return None;
     }
+    let copy = kept_copy(pdf);
+    std::fs::create_dir_all(copy.parent()?).ok()?;
+    let kept = Kept {
+        pdf: pdf.to_owned(),
+        copy,
+    };
+    std::fs::copy(pdf, &kept.copy).ok()?;
+    Some(kept)
+}
+
+/// Where the PDF at `pdf` is kept.
+fn kept_copy(pdf: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     pdf.hash(&mut hasher);
-    let dir = std::env::temp_dir().join("biwrite-kept-pdfs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let copy = dir.join(format!(
+    std::env::temp_dir().join("biwrite-kept-pdfs").join(format!(
         "{:016x}-{}.pdf",
         hasher.finish(),
         std::process::id()
-    ));
-    std::fs::copy(pdf, &copy).ok()?;
-    Some(copy)
+    ))
 }
 
 /// How much older SyncTeX data may be than its PDF: XeLaTeX writes it
@@ -740,6 +772,56 @@ mod tests {
         let t = tail(&text);
         assert!(t.len() <= OUTPUT_TAIL);
         assert!(t.starts_with('汉'));
+    }
+
+    /// Stopped while TeX writes the PDF, the build leaves the one that was
+    /// there, and nothing of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_build_leaves_the_pdf_that_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("biwrite-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("latexmk");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nprintf '%%PDF-1.5 half' > main.pdf\n: > begun\nsleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}").unwrap();
+        let whole = format!("%PDF-1.5\n{}\n%%EOF\n", "x".repeat(200));
+        let pdf = dir.join("main.pdf");
+        std::fs::write(&pdf, &whole).unwrap();
+        let tc = Toolchain {
+            bin,
+            distribution: String::new(),
+            latexmk: true,
+            synctex: false,
+            engines: vec![Engine::Pdflatex],
+        };
+        let job = Job {
+            dir: dir.clone(),
+            root: "main.tex".into(),
+            engine: Engine::Pdflatex,
+            out_dir: None,
+            timeout: Duration::from_secs(60),
+        };
+        let build = tokio::spawn(async move { compile(&tc, &job).await.map(|_| ()) });
+        for _ in 0..500 {
+            if dir.join("begun").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!complete_pdf(&pdf), "the tool did not start");
+        build.abort();
+        assert!(build.await.unwrap_err().is_cancelled());
+        assert_eq!(std::fs::read_to_string(&pdf).unwrap(), whole);
+        assert!(!kept_copy(&pdf).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

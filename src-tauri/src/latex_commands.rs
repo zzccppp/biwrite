@@ -554,6 +554,67 @@ pub async fn latex_project(state: Doc) -> CommandResult<Option<ProjectView>> {
     }))
 }
 
+#[derive(Serialize)]
+pub struct ProjectFiles {
+    folder: String,
+    files: Vec<String>,
+    truncated: bool,
+}
+
+#[tauri::command]
+pub async fn latex_files(
+    state: Doc,
+    paper_only: bool,
+    hidden: Vec<String>,
+) -> CommandResult<Option<ProjectFiles>> {
+    tokio::task::spawn_blocking(move || {
+        let p = project(&state).ok()?;
+        let main = p.root.strip_prefix(&p.dir).ok()?;
+        let mut required = vec![main.to_owned()];
+        if let Ok(current) = p.path.strip_prefix(&p.dir) {
+            required.push(current.to_owned());
+        }
+        let sources = crate::paper_view::sources(&p, &state.engine.text());
+        required.extend(sources.files.into_iter().map(|f| PathBuf::from(f.file)));
+        let hidden = hidden.into_iter().map(PathBuf::from).collect();
+        let (paths, truncated) =
+            latex::project::source_files(&p.dir, main, &required, paper_only, &hidden);
+        Some(ProjectFiles {
+            folder: p.dir.display().to_string(),
+            files: paths
+                .iter()
+                .filter_map(|path| relative(path, Path::new("")))
+                .collect(),
+            truncated,
+        })
+    })
+    .await
+    .map_err(|e| CommandError::Task(e.to_string()))
+}
+
+/// Resolve a relative path under the canonical project directory.
+fn project_file(dir: &Path, file: &str, tex_only: bool) -> CommandResult<PathBuf> {
+    let rel = Path::new(file);
+    if rel
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        && (!tex_only || is_tex(rel))
+        && let Ok(path) = dir.join(rel).canonicalize()
+        && path.starts_with(dir)
+        && path.is_file()
+        && (!tex_only || is_tex(&path))
+    {
+        return Ok(path);
+    }
+    Err(fail(format!("{file} is not a valid project file")))
+}
+
+#[tauri::command]
+pub async fn latex_reveal_file(state: Doc, file: String) -> CommandResult<()> {
+    let p = project(&state)?;
+    files::reveal_file(&project_file(&p.dir, &file, false)?)
+}
+
 /// Open another `.tex` file of the project, named relative to its folder.
 #[tauri::command]
 pub async fn latex_open(
@@ -563,11 +624,7 @@ pub async fn latex_open(
     file: String,
 ) -> CommandResult<Option<SessionView>> {
     let p = project(&state)?;
-    let wanted = latex::tex_files(&p.dir)
-        .into_iter()
-        .map(|f| canonical(&f))
-        .find(|f| relative(f, &p.dir).as_deref() == Some(file.as_str()))
-        .ok_or_else(|| fail(format!("{file} is not a .tex file of this project")))?;
+    let wanted = project_file(&p.dir, &file, true)?;
     // Open in another window: shown there. The project's files are gone
     // through in this window otherwise, as before.
     if crate::windows::shown_elsewhere(&app, &state, &wanted) {
@@ -769,7 +826,7 @@ fn stage(
     let out = p.dir.join(folder);
     let doc_out = out.join(&doc_rel);
     // Figures waiting for a save are read from copies in `.biwrite`.
-    let text = &state.figures.staged(&p.dir, text);
+    let text = &state.figures.staged(Some(&p.path), &p.dir, text);
     if p.path == p.root {
         write_file(&doc_out, &prepare(text))?;
     } else {
@@ -780,7 +837,7 @@ fn stage(
         };
         // The other parts read from where `redirects` says.
         let root = redirect_all(&root, redirects);
-        let root = state.figures.staged(&p.dir, &root);
+        let root = state.figures.staged(Some(&p.root), &p.dir, &root);
         write_file(&doc_out, text)?;
         write_file(&out.join(&root_rel), &prepare(&root))?;
     }
@@ -888,6 +945,8 @@ pub async fn latex_compile(
 ) -> CommandResult<BuildView> {
     let tc = require_toolchain(&state).await?;
     state.sync_text(document, &text)?;
+    // The document this build is for: another may be open when it ends.
+    let open = state.file().path.as_deref().map(canonical);
     let direction = state.engine.direction();
     // The language of the file on disk.
     let file_lang = source_lang(state.file().home);
@@ -937,6 +996,10 @@ pub async fn latex_compile(
     let Some(_alone) = state.latex.turn(&p.dir, Path::new(folder), lang, id).await else {
         return Err(CommandError::Cancelled);
     };
+    // Another document was opened while it waited.
+    if state.engine.document() != document {
+        return Err(CommandError::Cancelled);
+    }
     let (job, doc_file, basis, source) = match lang {
         _ if paired || lang == file_lang => {
             let now = text_now(&state, lang, direction, &text);
@@ -1173,8 +1236,10 @@ pub async fn latex_compile(
         issues: if other_root.is_some() {
             // The open document is in this build only as a part both roots
             // read.
-            let open = state.file().path.as_deref().map(canonical);
-            let open_rel = open.and_then(|o| relative(&o, &p.dir)).unwrap_or_default();
+            let open_rel = open
+                .as_deref()
+                .and_then(|o| relative(o, &p.dir))
+                .unwrap_or_default();
             issue_views(built.issues, &open_rel, false, &p.dir, &parts)
         } else {
             issue_views(built.issues, &doc_rel, doc_is_root, &p.dir, &parts)
@@ -1201,12 +1266,7 @@ pub async fn latex_compile(
             doc_path: if other_root.is_some() {
                 PathBuf::new()
             } else {
-                state
-                    .file()
-                    .path
-                    .as_deref()
-                    .map(canonical)
-                    .unwrap_or_default()
+                open.unwrap_or_default()
             },
             basis,
             source,
@@ -1412,7 +1472,10 @@ pub(crate) async fn check_mirror_files(
         if *rel == root_rel {
             continue;
         }
-        let body = state.figures.staged(&p.dir, &redirect_all(content, &redirects));
+        let source = canonical(&p.dir.join(rel));
+        let body = state
+            .figures
+            .staged(Some(&source), &p.dir, &redirect_all(content, &redirects));
         write_file(&out.join(rel), &body)?;
         bib_texts.push(body);
     }
@@ -1421,10 +1484,14 @@ pub(crate) async fn check_mirror_files(
         .get(&root_rel)
         .map(String::as_str)
         .unwrap_or(p.root_text.as_str());
-    let root_redirected = state
-        .figures
-        .staged(&p.dir, &redirect_all(root_source, &redirects));
-    if p.path != p.root && root_redirected == state.figures.staged(&p.dir, root_source) {
+    let root_redirected = state.figures.staged(
+        Some(&p.root),
+        &p.dir,
+        &redirect_all(root_source, &redirects),
+    );
+    if p.path != p.root
+        && root_redirected == state.figures.staged(Some(&p.root), &p.dir, root_source)
+    {
         // The root didn't directly include `doc_rel` if `doc_rel` was in `redirects`
         // and no redirect applied; verify at least `doc_rel` is included.
         let doc_from = doc_rel.trim_end_matches(".tex");
@@ -1888,17 +1955,14 @@ impl Paper<'_> {
     /// `text` of `file` onto `out` with the files it includes in their
     /// place, to `depth` levels.
     fn put(&mut self, out: &mut String, file: &Path, text: &str, depth: usize) {
-        const COMMANDS: [&str; 3] = ["\\input{", "\\include{", "\\subfile{"];
+        const COMMANDS: [&str; 4] = ["\\input{", "\\include{", "\\subfile{", "\\includeonly{"];
         let mut start = 0;
         for line in text.split_inclusive('\n') {
             let end = latex::project::uncommented(line).len().min(line.len());
-            // A file of its own holds every part.
-            if !self.marked && line[..end].contains("\\includeonly{") {
-                out.push_str("% ");
-            }
             let mut at = 0;
             while let Some((i, len)) = COMMANDS
                 .iter()
+                .filter(|c| !self.marked || **c != "\\includeonly{")
                 .filter_map(|c| line[at..end].find(c).map(|i| (at + i, c.len())))
                 .min_by_key(|(i, _)| *i)
             {
@@ -1907,6 +1971,15 @@ impl Paper<'_> {
                 };
                 let name = line[i + len..i + len + close].trim();
                 let after = i + len + close + 1;
+                if line[i..].starts_with("\\includeonly{") {
+                    if line[..i].trim().is_empty() && line[after..end].trim().is_empty() {
+                        out.push_str("% ");
+                        break;
+                    }
+                    self.copy(out, file, &line[at..i], start + at);
+                    at = after;
+                    continue;
+                }
                 let Some((sub, saved)) = (depth > 0).then(|| self.read(name)).flatten() else {
                     self.copy(out, file, &line[at..after], start + at);
                     at = after;
@@ -2845,6 +2918,43 @@ pub async fn latex_reveal_templates(state: Doc) -> CommandResult<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sidebar_paths_are_confined_and_independent_of_tex_list_limit() {
+        use std::fs;
+        let tmp = std::env::temp_dir().join(format!("biwrite-paths-{}", std::process::id()));
+        let dir = tmp.join("paper");
+        fs::create_dir_all(dir.join("_backup")).unwrap();
+        fs::create_dir_all(dir.join("sections")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        for n in 0..310 {
+            fs::write(dir.join(format!("_backup/{n}.tex")), "").unwrap();
+        }
+        let body = "sections/body.tex";
+        fs::write(dir.join(body), "").unwrap();
+        fs::write(dir.join("image.pdf"), "").unwrap();
+        fs::write(tmp.join("outside.tex"), "").unwrap();
+        assert_eq!(latex::tex_files(&dir).len(), 300);
+        assert_eq!(project_file(&dir, body, true).unwrap(), dir.join(body));
+        assert!(project_file(&dir, "image.pdf", false).is_ok());
+        assert!(project_file(&dir, "image.pdf", true).is_err());
+        for name in [
+            "sections",
+            "missing.tex",
+            "../outside.tex",
+            "sections/../image.pdf",
+            &dir.join(body).to_string_lossy(),
+        ] {
+            assert!(project_file(&dir, name, false).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.join("outside.tex"), dir.join("link.tex")).unwrap();
+            assert!(project_file(&dir, "link.tex", false).is_err());
+            assert!(project_file(&dir, "link.tex", true).is_err());
+        }
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
     fn build_of(source: Source, direction: Direction) -> Build {
         Build {
             pdf: None,
@@ -2863,6 +2973,66 @@ mod tests {
             mirror: None,
             parts: Vec::new(),
         }
+    }
+
+    /// Another file of the paper opened while a build runs: the build is
+    /// still the one of the document it was started for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_build_belongs_to_the_document_it_was_started_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("biwrite-build-doc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("latexmk");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n: > begun\nwhile [ ! -e go ]; do sleep 0.02; done\n\
+             printf '%%PDF-1.5\\n%0100d\\n%%%%EOF\\n' 0 > main.pdf\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let main = dir.join("main.tex");
+        let text =
+            "\\documentclass{article}\n\\begin{document}\nOne.\n\\input{part}\n\\end{document}\n";
+        std::fs::write(&main, text).unwrap();
+        std::fs::write(dir.join("part.tex"), "Two.\n").unwrap();
+        let state = crate::pair_tests::app_state(&dir);
+        {
+            let mut cache = state.latex.tex.lock().await;
+            cache.checked = true;
+            cache.found = Some(Toolchain {
+                bin,
+                distribution: String::new(),
+                latexmk: true,
+                synctex: false,
+                engines: vec![Engine::Pdflatex],
+            });
+        }
+        crate::commands::open_path(&state, main.clone())
+            .await
+            .unwrap();
+        let build = tokio::spawn(latex_compile(
+            state.clone(),
+            Lang::En,
+            text.to_owned(),
+            state.engine.document(),
+        ));
+        for _ in 0..500 {
+            if dir.join("begun").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        crate::commands::open_path(&state, dir.join("part.tex"))
+            .await
+            .unwrap();
+        std::fs::write(dir.join("go"), "").unwrap();
+        let view = build.await.unwrap().unwrap();
+        assert!(view.has_pdf);
+        assert_eq!(state.latex.builds()[&Lang::En].doc_path, canonical(&main));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A PDF stops mapping once it would be built from something else (a

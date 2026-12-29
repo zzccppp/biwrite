@@ -882,6 +882,21 @@ pub(crate) fn apply_mirror_fix_inner(
             "Switch back to editing the original language before applying translated-PDF fixes.".into(),
         ));
     }
+    // Refused before any paragraph changes: a failed call hands back nothing
+    // to revert them with.
+    let preamble = match request.preamble {
+        Some(new) => {
+            let warnings = mirror_repair::validate_preamble_compat(&new);
+            if let Some(bad) = warnings.into_iter().find(|w| w.blocking) {
+                return Err(CommandError::Settings(bad.message_en));
+            }
+            let root = project(state)?.root;
+            let old = mirror_preamble_of(state, &root);
+            set_mirror_preamble(state, &root, &new)?;
+            Some(old)
+        }
+        None => None,
+    };
     let allow_exact = state.file().pair.is_some();
     let mut applied_segments = 0usize;
     let mut skipped_stale = Vec::new();
@@ -925,30 +940,22 @@ pub(crate) fn apply_mirror_fix_inner(
     }
 
     if applied_segments > 0 {
-        let mut fs = state.file();
-        if let Some(pair) = fs.pair.as_mut() {
-            pair.behind = true;
-        }
-    }
-
-    let mut previous_preamble = None;
-    if let Some(new_pre) = request.preamble {
-        let warnings = mirror_repair::validate_preamble_compat(&new_pre);
-        if let Some(bad) = warnings.into_iter().find(|w| w.blocking) {
-            return Err(CommandError::Settings(bad.message_en));
-        }
-        let p = project(state)?;
-        let old = mirror_preamble_of(state, &p.root);
-        set_mirror_preamble(state, &p.root, &new_pre)?;
-        previous_preamble = Some(old);
+        pair_is_behind(state);
     }
 
     Ok(AppliedMirrorFix {
         applied_segments,
         skipped_stale,
         revert_records,
-        previous_preamble,
+        previous_preamble: preamble,
     })
+}
+
+/// Translations changed here: the paired file takes them with the next save.
+fn pair_is_behind(state: &Document) {
+    if let Some(pair) = state.file().pair.as_mut() {
+        pair.behind = true;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1000,6 +1007,9 @@ pub(crate) fn revert_mirror_fix_inner(
             restored += 1;
         }
     }
+    if restored > 0 {
+        pair_is_behind(state);
+    }
     if let Some(prev_pre) = request.restore_preamble
         && let Ok(p) = project(state)
     {
@@ -1016,6 +1026,108 @@ mod tests {
 
     use crate::pair_tests::{app_state, settle};
     use crate::pairing;
+
+    /// A refused preamble refuses the whole fix: the paragraphs keep their
+    /// translations, as there would be nothing to revert them with.
+    #[tokio::test]
+    async fn a_refused_preamble_changes_no_paragraph() {
+        let dir =
+            std::env::temp_dir().join(format!("biwrite-mirror-fix-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.tex");
+        let src = "\\documentclass{article}\n\\begin{document}\nHello $x$ world.\n\\end{document}\n";
+        std::fs::write(&path, src).unwrap();
+        let state = app_state(&dir);
+        let file = TextFile::decode(src.as_bytes().to_vec()).unwrap();
+        pairing::open(&state, path, file, None);
+        settle(&state).await;
+        let before = state.engine.translations();
+        let slot = state.engine.compose_mirror_mapped("main.tex").slots[0].clone();
+        let refused = apply_mirror_fix_inner(
+            &state,
+            ApplyMirrorFixRequest {
+                direction: Direction::EnZh,
+                patches: vec![ApplySegmentPatch {
+                    slot_id: slot.slot_id,
+                    segment_id: Some(before[0].0.0),
+                    source_hash: slot.source_hash,
+                    original: slot.original,
+                    new_translation: "你好 $x$ 世界。".into(),
+                }],
+                preamble: Some("\\immediate\\write18{ls}".into()),
+            },
+        );
+        assert!(refused.is_err());
+        assert_eq!(state.engine.translations(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reverted after the paired file took the fix, that file is behind again.
+    #[tokio::test]
+    async fn reverting_a_fix_leaves_the_paired_file_to_be_written() {
+        let dir =
+            std::env::temp_dir().join(format!("biwrite-mirror-fix-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (en, zh) = (dir.join("paper.tex"), dir.join("paper_zh.tex"));
+        std::fs::write(&en, crate::pair_tests::EN).unwrap();
+        std::fs::write(&zh, crate::pair_tests::ZH).unwrap();
+        let state = app_state(&dir);
+        crate::commands::open_path(&state, en).await.unwrap();
+        settle(&state).await;
+        assert!(state.file().pair.is_some());
+        let slot = state
+            .engine
+            .compose_mirror_mapped("paper.tex")
+            .slots
+            .into_iter()
+            .find(|s| s.original.contains("profiles each column"))
+            .unwrap();
+        let id = state
+            .engine
+            .translations()
+            .into_iter()
+            .find(|(_, t)| t.as_deref() == Some(slot.translation.as_str()))
+            .unwrap()
+            .0;
+        let applied = apply_mirror_fix_inner(
+            &state,
+            ApplyMirrorFixRequest {
+                direction: Direction::EnZh,
+                patches: vec![ApplySegmentPatch {
+                    slot_id: slot.slot_id,
+                    segment_id: Some(id.0),
+                    source_hash: slot.source_hash,
+                    original: slot.original,
+                    new_translation: slot.translation.replace("第一步", "首先"),
+                }],
+                preamble: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(applied.applied_segments, 1);
+        pairing::save_mirror(&state).await.unwrap();
+        assert!(
+            std::fs::read_to_string(&zh)
+                .unwrap()
+                .contains("首先，逐列画像")
+        );
+        assert!(!state.file().unsaved());
+        revert_mirror_fix_inner(
+            &state,
+            RevertMirrorFixRequest {
+                direction: Direction::EnZh,
+                records: applied.revert_records,
+                restore_preamble: None,
+            },
+        )
+        .unwrap();
+        assert!(state.file().unsaved(), "the revert is not on disk yet");
+        pairing::save_mirror(&state).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&zh).unwrap(), crate::pair_tests::ZH);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn apply_and_revert_mirror_fix_never_mutates_source_and_guards_stale_hashes() {

@@ -61,6 +61,9 @@ pub struct PairView {
     /// Paragraphs paired, of the open document's.
     pub paired: usize,
     pub units: usize,
+    /// Paragraphs the mirror takes nothing from: it does not wait for their
+    /// translations.
+    pub unpaired: Vec<SegmentId>,
     /// The mirror has changes not written yet.
     pub dirty: bool,
 }
@@ -86,6 +89,8 @@ pub struct MirrorSaved {
     pub deferred: bool,
     /// The mirror still lags behind the saved document after this.
     pub behind: bool,
+    /// The pair as it is now ([`with_pair`]).
+    pub pair: Option<PairView>,
 }
 
 impl MirrorSaved {
@@ -99,6 +104,7 @@ impl MirrorSaved {
             problem: None,
             deferred: false,
             behind: false,
+            pair: None,
         }
     }
 }
@@ -194,17 +200,18 @@ pub fn mirror_path(state: &Document, path: &Path) -> Option<PathBuf> {
         .or_else(|| counterpart(path))
 }
 
-/// Remember (or, with `None`, forget) the file the author paired `path`
-/// with. A failed write leaves the pair for this session only.
-fn remember_pair(state: &Document, path: &Path, mirror: Option<&Path>) {
+/// A manual pair can be closed from either of its two files.
+fn set_pair_record(state: &Document, path: &Path, mirror: &Path, paired: bool) {
     let key = pair_key(path);
+    let other = pair_key(mirror);
     let mut s = state.settings();
-    let changed = match mirror {
-        Some(m) => {
-            let m = pair_key(m);
-            s.pairs.insert(key, m.clone()).as_deref() != Some(&*m)
-        }
-        None => s.pairs.remove(&key).is_some(),
+    let changed = if paired {
+        s.pairs.insert(key, other.clone()).as_ref() != Some(&other)
+    } else {
+        let before = s.pairs.len();
+        s.pairs
+            .retain(|a, b| !(a == &key && *b == other || a == &other && *b == key));
+        s.pairs.len() != before
     };
     if changed
         && !s.keep_file
@@ -315,7 +322,7 @@ pub fn load_paired(
 }
 
 /// [`load_paired`], but the paragraphs of `text` in `fresh` (by their
-/// text) take no translation from the mirror and are never left unpaired:
+/// unit index) take no translation from the mirror and are never left unpaired:
 /// they are translated afresh and go into the mirror (see
 /// [`behind_paragraphs`]). The engine is loaded only if they pair up.
 pub fn load_paired_except(
@@ -325,7 +332,7 @@ pub fn load_paired_except(
     mode: Mode,
     mirror_path: PathBuf,
     mirror: TextFile,
-    fresh: &HashSet<String>,
+    fresh: &HashSet<usize>,
 ) -> CommandResult<(biwrite_engine::Snapshot, PairState)> {
     let other = mirror.text().to_owned();
     let direction = match chinese_of_two(text, &other, mode) {
@@ -350,19 +357,18 @@ pub fn load_paired_except(
         )));
     }
     let (ua, ub) = (units(text, mode), units(&other, mode));
-    let is_fresh = |i: usize| {
-        ua.get(i)
-            .is_some_and(|u| fresh.contains(&text[u.content.clone()]))
-    };
+    let is_fresh = |i: usize| fresh.contains(&i);
     let known: Vec<(usize, String)> = pairing
         .pairs
         .iter()
         .filter(|(i, _)| !is_fresh(*i))
         .map(|(i, j)| (ua[*i].segment, other[ub[*j].content.clone()].to_owned()))
         .collect();
+    state.engine.set_paired(true);
     let snapshot = state
         .engine
         .load_known(text.to_owned(), mode, direction, known);
+    state.engine.remember_pair(text);
     let ids: Vec<SegmentId> = snapshot.layout.iter().map(|s| s.id).collect();
     let unit_ids: Vec<SegmentId> = ua
         .iter()
@@ -411,8 +417,6 @@ pub fn open(
 ) -> biwrite_engine::Snapshot {
     // The note must be in place before the first requests start.
     state.engine.set_doc_note(Some(state.note_for(Some(&path))));
-    // Figures waiting for the last document's save are not this one's.
-    state.figures.clear();
     let mode = Mode::from_path(&path);
     let preamble = if mode == Mode::Latex {
         crate::project_translate::preamble_for_path(state, &path, file.text())
@@ -422,6 +426,7 @@ pub fn open(
     let mut pair = None;
     // A Chinese file is the Chinese side: translated into English.
     let alone = |state: &Document, text: &str, preamble: Option<biwrite_core::PreambleIndex>| {
+        state.engine.set_paired(false);
         state.engine.set_preamble(preamble);
         let home = written_in(text, mode).unwrap_or_default();
         state
@@ -433,19 +438,7 @@ pub fn open(
             state.engine.set_preamble(None);
             match load_paired(state, &path, file.text(), mode, mirror_path, mirror) {
                 Ok((snapshot, p)) => {
-                    if let Some(pre) = preamble {
-                        let plain_len = biwrite_core::segment::segment(file.text(), mode).len();
-                        let pre_len = biwrite_core::segment::segment_with(
-                            file.text(),
-                            mode,
-                            biwrite_core::LatexEngine::Cst,
-                            Some(&pre),
-                        )
-                        .len();
-                        if plain_len == pre_len {
-                            state.engine.set_preamble(Some(pre));
-                        }
-                    }
+                    state.engine.set_preamble(preamble);
                     pair = Some(p);
                     snapshot
                 }
@@ -475,34 +468,65 @@ pub fn open(
     snapshot
 }
 
+/// `saved` with the pair as it is now, for the window: Save As moved it, and
+/// paragraphs added since it was opened are in it.
+pub fn with_pair(state: &Document, saved: Option<MirrorSaved>) -> Option<MirrorSaved> {
+    let mut saved = saved?;
+    let units = state.engine.translations().len();
+    saved.pair = state.file().pair.as_ref().map(|p| view(p, units));
+    Some(saved)
+}
+
 pub fn view(pair: &PairState, units_total: usize) -> PairView {
     PairView {
         path: pair.path.display().to_string(),
         name: display_name(Some(&pair.path)),
         paired: pair.links.len(),
         units: units_total,
+        unpaired: pair.unpaired.iter().copied().collect(),
         dirty: pair.unsaved(),
     }
 }
 
-/// The paragraphs of the open document (by their text) whose translations
+/// The units of the saved document whose translations
 /// the mirror lacks: linked to a unit that reads otherwise, new, or with
 /// their translation on its way. Paired again with the mirror as changed
 /// elsewhere, they are translated afresh instead of taking its text, so a
 /// saved edit the mirror was refused still reaches it.
-pub fn behind_paragraphs(state: &Document, pair: &PairState) -> HashSet<String> {
+pub fn behind_paragraphs(state: &Document, pair: &PairState, saved: &str) -> HashSet<usize> {
     let mode = state.engine.mode();
     let (text, current) = state.engine.text_and_translations();
     let ua = units(&text, mode);
     let ub = units(&pair.text, mode);
-    current
+    let behind: HashSet<_> = current
         .iter()
         .enumerate()
         .filter(|(_, (id, translation))| match pair.links.get(id) {
             Some(&j) => ub.get(j).map(|u| &pair.text[u.content.clone()]) != translation.as_deref(),
             None => !pair.unpaired.contains(id),
         })
-        .filter_map(|(k, _)| ua.get(k).map(|u| text[u.content.clone()].to_owned()))
+        .map(|(k, _)| k)
+        .collect();
+    if text == saved {
+        return behind;
+    }
+    let saved_units = units(saved, mode);
+    let mut correspondence = biwrite_core::document::DocumentModel::new(0);
+    correspondence.apply(saved.to_owned(), mode);
+    let by_id: HashMap<_, _> = saved_units
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| Some((correspondence.segments().get(u.segment)?.id, i)))
+        .collect();
+    correspondence.apply(text.clone(), mode);
+    behind
+        .into_iter()
+        .filter_map(|i| {
+            let unit = ua.get(i)?;
+            let id = correspondence.segments().get(unit.segment)?.id;
+            let j = *by_id.get(&id)?;
+            (text[unit.content.clone()] == saved[saved_units[j].content.clone()]).then_some(j)
+        })
         .collect()
 }
 
@@ -532,6 +556,9 @@ enum Wait {
     Pending(usize),
     /// The document is no longer the saved one.
     Moved,
+    /// Nothing the mirror has belongs to the document any more, and what the
+    /// document has now has no place in it.
+    Emptied,
 }
 
 /// The [`Plan`] for the document as it is, or only if its text is
@@ -608,7 +635,7 @@ fn plan(state: &Document, pair: &PairState, saved: Option<&str>, keep: bool) -> 
     let standins = state.engine.standins();
     let mut edits = Vec::new();
     let mut tags = HashMap::new();
-    let mut left_out = 0;
+    let mut left_out = Vec::new();
     let mut kept = HashSet::new();
     for (k, (id, translation)) in current.iter().enumerate() {
         let mut exact = standins.contains(id);
@@ -655,14 +682,21 @@ fn plan(state: &Document, pair: &PairState, saved: Option<&str>, keep: bool) -> 
                 exact,
             }),
             None => {
-                left_out += 1;
+                left_out.push(*id);
                 continue;
             }
         }
         tags.insert(tag, *id);
     }
+    // With nothing left of it and the new text left out, the mirror would
+    // be emptied.
+    if !left_out.is_empty() && !pair.links.keys().any(|id| present.contains(id)) {
+        return Err(Wait::Emptied);
+    }
     for (id, unit) in &pair.links {
-        if !present.contains(id) {
+        // A paragraph left out that was here before (moved, or brought
+        // back) still has its translation there, to be put in its place.
+        if !present.contains(id) && !left_out.iter().any(|now| state.engine.read_as(*id, *now)) {
             edits.push(Edit::Delete { unit: *unit });
         }
     }
@@ -670,7 +704,7 @@ fn plan(state: &Document, pair: &PairState, saved: Option<&str>, keep: bool) -> 
         edits,
         tags,
         present,
-        left_out,
+        left_out: left_out.len(),
         kept,
     })
 }
@@ -702,6 +736,7 @@ pub fn patched(state: &Document, pair: &PairState, saved: Option<&str>, keep: bo
         Ok(plan) => plan,
         Err(Wait::Pending(pending)) => return Patched::Pending(pending),
         Err(Wait::Moved) => return Patched::Moved,
+        Err(Wait::Emptied) => return Patched::Unsafe,
     };
     let changed = plan.edits.len();
     let left_out = plan.left_out;
@@ -788,6 +823,7 @@ pub async fn save_mirror_with(
                     pair.text = text;
                     pair.links = links;
                     pair.behind = false;
+                    state.engine.remember_pair(fs.file.text());
                     return Ok(Some(saved));
                 }
                 saved.changed = changed;
@@ -847,6 +883,7 @@ pub async fn save_mirror_with(
             pair.behind = false;
             pair.exists = true;
             pair.ignored = None;
+            state.engine.remember_pair(fs.file.text());
         }
     }
     log::info!(
@@ -970,8 +1007,15 @@ pub async fn save_mirror_as(state: &Document, dest: PathBuf) -> CommandResult<Op
             pair.ignored = None;
             if let Some(links) = links {
                 pair.links = links;
+                state.engine.remember_pair(fs.file.text());
             }
         }
+    }
+    let source = state.file().path.clone();
+    if let Some(source) = source
+        && mirror_path(state, &source).is_some_and(|p| !same_file(&p, &dest))
+    {
+        set_pair_record(state, &source, &dest, true);
     }
     log::info!("saved the mirror as {}", display_name(Some(&dest)));
     saved.written = true;
@@ -1034,7 +1078,7 @@ pub(crate) async fn pair_with(
     let (snapshot, pair) = load_paired(state, &path, &text, mode, mirror_path.clone(), mirror)?;
     // Opened again later, or built as a part of the project, it pairs again.
     if counterpart(&path).is_none_or(|c| !same_file(&c, &mirror_path)) {
-        remember_pair(state, &path, Some(&mirror_path));
+        set_pair_record(state, &path, &mirror_path, true);
     }
     let dirty = {
         let mut fs = state.file();
@@ -1052,6 +1096,8 @@ pub(crate) async fn pair_with(
 /// Stop writing to the mirror. Its paragraphs stay as the translations.
 #[tauri::command]
 pub async fn close_mirror(state: Doc) -> CommandResult<()> {
+    // Not in the middle of a swap, a save or a load, which go by the pair.
+    let _no_save_meanwhile = state.save_lock.lock().await;
     let mut fs = state.file();
     // After a swap, edits of the other file may live only here. (Machine
     // translations it waits for are let go.)
@@ -1066,9 +1112,11 @@ pub async fn close_mirror(state: Doc) -> CommandResult<()> {
     drop(fs);
     if let Some(pair) = unpaired {
         log::info!("unpaired {}", display_name(Some(&pair.path)));
-    }
-    if let Some(path) = path {
-        remember_pair(&state, &path, None);
+        state.engine.set_paired(false);
+        state.engine.set_preamble(state.engine.preamble());
+        if let Some(path) = path {
+            set_pair_record(&state, &path, &pair.path, false);
+        }
     }
     Ok(())
 }
@@ -1081,7 +1129,8 @@ pub async fn close_mirror(state: Doc) -> CommandResult<()> {
 #[tauri::command]
 pub async fn write_mirror(state: Doc, overwrite: bool) -> CommandResult<Option<MirrorSaved>> {
     let _one_at_a_time = state.save_lock.lock().await;
-    save_mirror_with(&state, overwrite).await
+    let saved = save_mirror_with(&state, overwrite).await?;
+    Ok(with_pair(&state, saved))
 }
 
 /// Swap in a pair: the mirror (with the current translations) becomes the
@@ -1184,6 +1233,7 @@ pub fn swap(state: &Document, text: String, keep: bool) -> CommandResult<Session
         state
             .engine
             .load_known_filling(new_text.clone(), mode, direction, known, &fill);
+    state.engine.remember_pair(&new_text);
     let new_ids: Vec<SegmentId> = new_snapshot.layout.iter().map(|s| s.id).collect();
     let new_unit_ids: Vec<SegmentId> = ub
         .iter()

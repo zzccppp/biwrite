@@ -8,6 +8,7 @@ use std::time::Duration;
 use biwrite_core::compose::fit;
 use biwrite_core::glossary::{self, Glossary};
 use biwrite_core::lang::moved_into;
+use biwrite_core::segment::segment_with;
 use biwrite_core::utf16::byte_to_utf16;
 use biwrite_core::{
     ContentHash, Direction, DocumentModel, PreambleIndex, Protector, Replacement, SegmentId,
@@ -108,6 +109,9 @@ pub(crate) struct SegMeta {
     /// The fill for this hash failed, or the offline translator answered
     /// it: tried again when the translator or the keys change.
     pub fill_failed: Option<ContentHash>,
+    /// The cached translation for this hash was made in another mode and
+    /// lacks text protected in this one: not to be taken.
+    pub other_mode: Option<ContentHash>,
 }
 
 impl SegMeta {
@@ -130,6 +134,7 @@ impl SegMeta {
             fill: None,
             standin: None,
             fill_failed: None,
+            other_mode: None,
         }
     }
 
@@ -197,11 +202,17 @@ pub(crate) struct BatchLink {
 pub(crate) struct State {
     pub doc: DocumentModel,
     pub preamble: Option<PreambleIndex>,
+    /// The document is divided into paragraphs as its text alone says, the
+    /// project's `preamble` only protecting markup ([`crate::Engine::set_paired`]).
+    pub paired: bool,
     pub direction: Direction,
     /// Fallback for swap seeds by content (when a segment lost its ID, e.g.
     /// cut and pasted back): hash → original, `None` if several different
     /// originals share the hash. Per-segment seeds live in [`SegMeta::seed`].
     pub seeds: HashMap<ContentHash, Option<String>>,
+    /// Paragraphs of a pair when its two files were last in step (see
+    /// [`crate::Engine::remember_pair`]): hash of the text → translation.
+    pub in_step: HashMap<SegmentId, (ContentHash, String)>,
     pub meta: HashMap<SegmentId, SegMeta>,
     /// Bumped whenever the document is replaced (a file loaded, a swap), so
     /// text sent for an earlier one can be refused.
@@ -236,12 +247,19 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// The preamble the document is divided into paragraphs with.
+    pub fn dividing_preamble(&self) -> Option<PreambleIndex> {
+        self.preamble.clone().filter(|_| !self.paired)
+    }
+
     pub fn new(translator: Arc<dyn Translator>, settings: EngineSettings) -> Self {
         Self {
             doc: DocumentModel::new(1),
             preamble: None,
+            paired: false,
             direction: Direction::default(),
             seeds: HashMap::new(),
+            in_step: HashMap::new(),
             meta: HashMap::new(),
             document: 0,
             revision: 0,
@@ -303,6 +321,17 @@ impl State {
         glossary::fingerprint(&self.glossary.relevant(&masked, direction))
     }
 
+    /// Whether `translation` still has the text of `source` that the
+    /// document's mode protects.
+    pub fn keeps_protected(&self, source: &str, translation: &str) -> bool {
+        let mut protector = Protector::new(self.doc.mode());
+        if let Some(preamble) = &self.preamble {
+            protector = protector.with_preamble(preamble.clone());
+        }
+        protector.mask(source);
+        protector.kept_in(translation)
+    }
+
     /// Mutate a segment's meta, bump its version and mark it for emission.
     pub fn update(&mut self, id: SegmentId, f: impl FnOnce(&mut SegMeta)) {
         if let Some(meta) = self.meta.get_mut(&id) {
@@ -352,7 +381,42 @@ impl State {
                 &text[content.end..range.end]
             ),
         });
-        let hash = ContentHash::of(&shaped);
+        if let Some(fill) = &fill {
+            let mut candidate = text.to_owned();
+            candidate.replace_range(range.clone(), &fill.new);
+            let parsed = segment_with(
+                &candidate,
+                self.doc.mode(),
+                self.doc.latex_engine(),
+                self.doc.preamble(),
+            );
+            let shift = |pos: usize| pos - content.len() + shaped.len();
+            let old = self.doc.segments();
+            if parsed.len() != old.len()
+                || old.iter().zip(parsed).any(|(old, new)| {
+                    let adjust = |span: &std::ops::Range<usize>| {
+                        if old.id == id {
+                            span.start..shift(span.end)
+                        } else if span.start >= range.end {
+                            shift(span.start)..shift(span.end)
+                        } else {
+                            span.clone()
+                        }
+                    };
+                    new.kind != old.kind()
+                        || new.range != adjust(&old.segment.range)
+                        || new.content != adjust(&old.segment.content)
+                })
+            {
+                self.fill_failed(
+                    id,
+                    current,
+                    "the translation would change the document structure",
+                );
+                return;
+            }
+        }
+        let hash = ContentHash::of_content(&shaped, self.doc.mode());
         if fill.is_some() {
             self.filled.retain(|r| r.id != id);
             self.filled.push(Replacement {
@@ -507,6 +571,7 @@ impl State {
     }
 
     pub fn cancel_all(&mut self) {
+        self.in_step.clear();
         self.queue.clear();
         self.held.clear();
         for (_, running) in self.running.drain() {

@@ -904,7 +904,7 @@ fn extract_segments(text: &str, preamble: &PreambleIndex) -> Vec<SegmentWork> {
             .map(|s| s.content(text).to_owned());
         out.push(SegmentWork {
             source: content.to_owned(),
-            hash: ContentHash::of(content),
+            hash: ContentHash::of_content(content, Mode::Latex),
             context_before,
             context_after,
         });
@@ -1419,7 +1419,8 @@ async fn translate_unopened_file(
     let mut in_flight: JoinSet<Vec<ItemOutcome>> = JoinSet::new();
     let mut yielded_to_open = false;
 
-    while next_idx < uncached.len() || !in_flight.is_empty() {
+    // Once the file is open in a window, only what was sent is waited for.
+    while (next_idx < uncached.len() && !yielded_to_open) || !in_flight.is_empty() {
         if ctx.ctrl.is_cancelled() {
             in_flight.abort_all();
             return FileRunResult::Cancelled;
@@ -1427,8 +1428,7 @@ async fn translate_unopened_file(
 
         // Dispatch new batches while we have remaining segments and the file
         // has not just been opened in a window.
-        let can_dispatch = next_idx < uncached.len() && !yielded_to_open;
-        if can_dispatch {
+        if next_idx < uncached.len() && !yielded_to_open {
             if ctx.ctrl.is_paused() {
                 if !in_flight.is_empty() {
                     // Let already-running requests settle while paused, or
@@ -2328,6 +2328,68 @@ mod tests {
             );
         }
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file opened while the job is in the middle of it is left to its
+    /// window, and the job still ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_opened_halfway_is_handed_over_and_the_job_ends() {
+        let dir = temp_dir("opened-halfway");
+        let main = dir.join("main.tex");
+        let section = dir.join("s1.tex");
+        std::fs::write(
+            &main,
+            "\\documentclass{article}\n\\begin{document}\n\\input{s1}\n\\end{document}\n",
+        )
+        .unwrap();
+        let text: Vec<String> = (1..=8).map(|n| format!("Paragraph number {n}.")).collect();
+        std::fs::write(&section, text.join("\n\n")).unwrap();
+        let gated = Arc::new(GatedTranslator {
+            delay: Duration::from_millis(40),
+            calls: AtomicUsize::new(0),
+            fail_substring: None,
+            drop_batch_item: false,
+        });
+        let settings = AppSettings {
+            concurrency: 1,
+            batch_size: 1,
+            ..AppSettings::default()
+        };
+        let (app, doc) = make_app_and_doc(
+            &dir,
+            Arc::clone(&gated) as Arc<dyn Translator>,
+            Arc::new(MemoryCache::default()),
+            settings,
+        );
+        open_doc(&doc, &main);
+        let (_events, emit) = collector();
+        doc.project_translate
+            .start(Arc::clone(&app), &doc, emit)
+            .await
+            .unwrap();
+        while gated.calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        open_doc(&doc, &section);
+        let mut last = None;
+        for _ in 0..500 {
+            last = doc.project_translate.status_for_doc(&doc);
+            if last
+                .as_ref()
+                .is_some_and(|v| v.status == ProjectTranslateStatus::Done)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Ends the job's task too, should it still run.
+        doc.project_translate.stop_for_doc(&doc);
+        let last = last.expect("a job");
+        assert_eq!(last.status, ProjectTranslateStatus::Done, "{last:?}");
+        assert_eq!(last.completed_segments, 8);
+        // Only the paragraph on its way when the file was opened may go twice.
+        assert!(gated.calls.load(Ordering::SeqCst) <= 9);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

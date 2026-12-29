@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { modal } from "../modal";
   import { onMount } from "svelte";
   import { MAX_FONT_DELTA, MIN_FONT_DELTA, isMacPlatform } from "../fontSize";
   import { count, language, t } from "../i18n.svelte";
-  import { errorMessage, settingsIpc } from "../ipc";
+  import { ccauth, errorMessage, settingsIpc } from "../ipc";
   import type { LatexStore } from "../latex.svelte";
   import type { Preset, ProviderView, SettingsView, SkillInfo } from "../types";
   import { KIND_LABELS } from "../types";
   import LatexSection from "./LatexSection.svelte";
   import MaterialsSection from "./MaterialsSection.svelte";
   import PromptEditor from "./PromptEditor.svelte";
+  import CcauthDialog from "./CcauthDialog.svelte";
   import ProviderForm from "./ProviderForm.svelte";
   import SkillSection from "./SkillSection.svelte";
   import StorageSection from "./StorageSection.svelte";
@@ -25,12 +27,14 @@
     fontSize: number;
     onfontsize: (delta: number) => void;
     onchange: (view: SettingsView) => void;
+    docPath: string | null;
+    onnote: (path: string | null, value: string) => void;
     onskill: (skill: SkillInfo) => void;
     onclose: () => void;
     onglossary: () => void;
   }
 
-  let { settings, latex, dirty, focus = null, fontDelta, fontSize, onfontsize, onchange, onskill, onclose, onglossary }: Props = $props();
+  let { settings, latex, dirty, focus = null, fontDelta, fontSize, onfontsize, onchange, onskill, onclose, onglossary, docPath, onnote }: Props = $props();
   const mod = isMacPlatform() ? "⌘" : "Ctrl+";
   let body = $state<HTMLElement>();
 
@@ -39,11 +43,14 @@
   let error = $state<string | null>(null);
   let note = $state("");
   let noteSaved = $state("");
+  let notePath: string | null | undefined;
 
   // Track the document note coming from Rust (e.g. after opening a file).
   $effect(() => {
-    note = settings.docNote;
-    noteSaved = settings.docNote;
+    const incoming = settings.docNote;
+    if (notePath !== docPath || note === noteSaved) note = incoming;
+    notePath = docPath;
+    noteSaved = incoming;
   });
 
   const editing = $derived(
@@ -89,10 +96,7 @@
   }
 
   const assistantChoices = $derived(settings.providers.filter((p) => !p.builtin));
-  /** The active provider, if its keys carry a per-key limit. */
-  const pooled = $derived(
-    settings.providers.find((p) => p.id === settings.activeProvider && p.keyConcurrency && p.keyCount > 0) ?? null,
-  );
+  const active = $derived(settings.providers.find((p) => p.id === settings.activeProvider));
 
   function onPreset(e: Event): void {
     const select = e.currentTarget as HTMLSelectElement;
@@ -101,17 +105,28 @@
     if (preset) startNew(preset);
   }
 
+  let noteQueue = Promise.resolve();
+  let pendingNotes = 0;
   function saveNote(): void {
-    if (note === noteSaved) return;
+    if (!pendingNotes && note === noteSaved) return;
+    const path = docPath;
     const value = note;
-    void run(async () => {
+    pendingNotes++;
+    noteQueue = noteQueue.then(() => run(async () => {
+      if (path !== docPath) return;
       await settingsIpc.setDocNote(value);
-      noteSaved = value;
-    });
+      if (path !== docPath) return;
+      noteSaved = value.trim();
+      if (note === value) note = noteSaved;
+      onnote(path, noteSaved);
+    })).finally(() => pendingNotes--);
   }
 
+  let importing = $state(false);
+  const groups = ["official", "domestic", "platform", "local"] as const;
+
   function onKeydown(e: KeyboardEvent): void {
-    if (e.key === "Escape") onclose();
+    if (!importing && e.key === "Escape") onclose();
   }
 
   onMount(() => {
@@ -140,7 +155,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 <div class="scrim" role="presentation" onclick={onclose}></div>
-<aside class="drawer" aria-label={t("settings.title")}>
+<aside use:modal class="drawer" aria-label={t("settings.title")}>
   <header>
     <h2 class="smallcaps">{t("settings.title")}</h2>
     <button class="close" onclick={onclose} aria-label={t("common.close")}>✕</button>
@@ -248,18 +263,29 @@
           </li>
         {/each}
       </ul>
-      <select class="select add" onchange={onPreset} aria-label={t("settings.addProvider")}>
-        <option value="" selected>{t("settings.addProvider")}</option>
-        {#each settings.presets as preset, i (preset.name)}
-          <option value={i}>{preset.name}</option>
-        {/each}
-      </select>
+      <div class="add">
+        <select class="select" onchange={onPreset} aria-label={t("settings.addProvider")}>
+          <option value="" selected>{t("settings.addProvider")}</option>
+          {#each groups as group}
+            <optgroup label={t(`cc.${group}`)}>
+              {#each settings.presets as preset, i (preset.name)}
+                {#if preset.group === group}<option value={i}>{preset.name}</option>{/if}
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        <button class="btn" onclick={() => (importing = true)}>{t("cc.open")}</button>
+        {#if settings.providers.every((p) => p.kind === "mock")}
+          <button class="download" onclick={() => ccauth.link("download")}>{t("cc.download")}</button>
+        {/if}
+      </div>
 
       {#if editing && !editing.builtin}
         <ProviderForm
           provider={editing}
           onsaved={(view, id) => {
             onchange(view);
+            if (id === null) return;
             draftNew = null;
             selectedId = id;
           }}
@@ -358,17 +384,17 @@
           max="32"
           step="1"
           value={settings.concurrency}
-          disabled={pooled !== null && settings.matchPool}
+          disabled={settings.poolConcurrency != null && settings.matchPool}
           onchange={(e) => run(() => settingsIpc.setConcurrency(Number(e.currentTarget.value)))}
         />
-        {#if pooled}
+        {#if settings.poolConcurrency != null}
           <label class="check">
             <input
               type="checkbox"
               checked={settings.matchPool}
               onchange={(e) => run(() => settingsIpc.setMatchPool(e.currentTarget.checked))}
             />
-            <span>{t("settings.matchPool", { keys: pooled.keyCount, per: pooled.keyConcurrency ?? 1, n: pooled.keyCount * (pooled.keyConcurrency ?? 1) })}</span>
+            <span>{t("settings.matchPool", { keys: settings.usableKeyCount, per: active?.keyConcurrency ?? 1, n: settings.poolConcurrency })}</span>
           </label>
         {/if}
       </label>
@@ -394,6 +420,10 @@
     {#if error}<p class="error">{error}</p>{/if}
   </div>
 </aside>
+
+{#if importing}
+  <CcauthDialog {onchange} onclose={() => (importing = false)} />
+{/if}
 
 <style>
   .scrim {
@@ -497,7 +527,13 @@
   .nokey {
     color: var(--error);
   }
+  .download { color: var(--muted); font: inherit; border: 0; background: none; cursor: pointer; text-decoration: underline; }
+  .add select { min-width: 0; flex: 1 1 150px; }
   .add {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
     margin-bottom: 12px;
   }
   .glossary {

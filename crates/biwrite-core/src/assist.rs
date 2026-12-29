@@ -18,7 +18,7 @@ use similar::{Algorithm, DiffOp, capture_diff_slices};
 use crate::glossary::GlossaryEntry;
 use crate::lang::{Direction, is_cjk};
 use crate::mode::Mode;
-use crate::protect::{Protector, SpanKind, placeholder_at, spans};
+use crate::protect::{CLOSE, OPEN, Protector, SpanKind, model_placeholder_at, spans};
 use crate::segment::{Segment, SegmentKind, SkipReason, segment};
 
 /// What the assistant is asked to do.
@@ -659,12 +659,14 @@ pub enum AssistError {
     NoRevision,
     /// The answer refers to protected text that was never sent.
     UnknownPlaceholder(Vec<usize>),
+    MalformedPlaceholder,
 }
 
 impl fmt::Display for AssistError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoRevision => f.write_str("the model did not return a revision"),
+            Self::MalformedPlaceholder => f.write_str("the model returned a malformed placeholder"),
             Self::UnknownPlaceholder(n) => write!(
                 f,
                 "the model referred to protected text that does not exist ({})",
@@ -770,20 +772,31 @@ pub fn note_lines(reply: &str, name: &str) -> Vec<String> {
 }
 
 /// How often each placeholder number occurs in `text`.
-fn placeholder_counts(text: &str) -> BTreeMap<usize, usize> {
+fn placeholder_counts(text: &str, target: &str) -> Option<BTreeMap<usize, usize>> {
     let mut counts = BTreeMap::new();
+    let mut open = target.matches(OPEN).count();
+    let mut close = target.matches(CLOSE).count();
     let mut rest = text;
-    while let Some(pos) = rest.find('⟦') {
+    while let Some(pos) = rest.find([OPEN, CLOSE]) {
         let tail = &rest[pos..];
-        match placeholder_at(tail) {
+        match model_placeholder_at(tail) {
             Some((len, n)) => {
                 *counts.entry(n).or_insert(0) += 1;
                 rest = &tail[len..];
             }
-            None => rest = &tail['⟦'.len_utf8()..],
+            None => {
+                let bracket = tail.chars().next()?;
+                let remaining = if bracket == OPEN {
+                    &mut open
+                } else {
+                    &mut close
+                };
+                *remaining = remaining.checked_sub(1)?;
+                rest = &tail[bracket.len_utf8()..];
+            }
         }
     }
-    counts
+    Some(counts)
 }
 
 /// Read the model's answer for `action`.
@@ -843,14 +856,17 @@ pub fn parse_for(
     let (restored, report) = protector
         .restore_lenient(revision)
         .map_err(|e| AssistError::UnknownPlaceholder(e.unknown))?;
+    let revision_counts =
+        placeholder_counts(revision, target).ok_or(AssistError::MalformedPlaceholder)?;
     answer.revision = Some(restored);
     answer.removed = report.missing;
     answer.repeated = report.added;
     if let Some(translation) = translation_raw.filter(|t| !t.is_empty()) {
-        let matches = placeholder_counts(translation) == placeholder_counts(revision);
-        if let Ok((t, _)) = protector.restore_lenient(translation) {
+        if let Some(counts) = placeholder_counts(translation, target)
+            && let Ok((t, _)) = protector.restore_lenient(translation)
+        {
             answer.translation = Some(t);
-            answer.translation_matches = matches;
+            answer.translation_matches = counts == revision_counts;
         }
     }
     Ok(answer)

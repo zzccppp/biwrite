@@ -1,7 +1,7 @@
 //! Public engine API: document updates, reconciliation against the cache,
 //! and user commands (retranslate, pause, concurrency).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -146,7 +146,13 @@ impl Inner {
         let (hash, kind) = (seg.hash, seg.kind());
         let content = seg.segment.content(st.doc.text()).to_owned();
         if let std::collections::hash_map::Entry::Vacant(slot) = st.meta.entry(id) {
-            slot.insert(SegMeta::new());
+            let mut meta = SegMeta::new();
+            if let Some(seed) = st.in_step.get(&id) {
+                meta.seed = Some(seed.clone());
+            }
+            // An ID restored by undo must not accept a previous request's result.
+            meta.generation = st.version_seq + 1;
+            slot.insert(meta);
             st.update(id, |_| {});
         }
 
@@ -251,8 +257,9 @@ impl Inner {
                 return false;
             }
             let glossary_fp = st.glossary_fp(&content);
+            let other_mode = meta.other_mode == Some(hash);
             match self.cache.get(&st.cache_key(hash, glossary_fp)) {
-                Ok(Some(translation)) => {
+                Ok(Some(translation)) if !other_mode => {
                     st.usage.cache_hits += 1;
                     let placeholder = st.translator.is_placeholder();
                     adopt(st, id, hash, content, translation, false);
@@ -262,7 +269,7 @@ impl Inner {
                     });
                     return false;
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(e) => st.notices.push(e.to_string()),
             }
         }
@@ -351,6 +358,34 @@ fn adopt(
     });
 }
 
+/// After a change of mode: translations that lack text protected only now
+/// (inline code of a text so far plain) are made again.
+fn drop_other_mode(st: &mut State) {
+    let text = st.doc.text();
+    let lacking: Vec<(SegmentId, ContentHash)> = st
+        .doc
+        .segments()
+        .iter()
+        .filter(|s| s.kind().is_translatable())
+        .filter(|s| {
+            st.meta.get(&s.id).is_some_and(|m| {
+                !m.exact
+                    && m.translated_hash == Some(s.hash)
+                    && m.translation
+                        .as_deref()
+                        .is_some_and(|t| !st.keeps_protected(s.segment.content(text), t))
+            })
+        })
+        .map(|s| (s.id, s.hash))
+        .collect();
+    for (id, hash) in lacking {
+        st.update(id, |m| {
+            m.translated_hash = None;
+            m.other_mode = Some(hash);
+        });
+    }
+}
+
 /// The translation engine. Cheap to clone; all clones share state.
 ///
 /// Must be used from within (or given a handle to) a tokio runtime: jobs are
@@ -388,7 +423,7 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
-        let preamble = st.preamble.clone();
+        let preamble = st.dividing_preamble();
         st.doc = biwrite_core::DocumentModel::new(st.doc.next_id());
         st.doc.set_preamble(preamble);
         st.doc.apply(text, mode);
@@ -437,7 +472,7 @@ impl Engine {
         st.filled.clear();
         st.standin_texts.clear();
         st.document += 1;
-        let preamble = st.preamble.clone();
+        let preamble = st.dividing_preamble();
         st.doc = biwrite_core::DocumentModel::new(st.doc.next_id());
         st.doc.set_preamble(preamble);
         st.doc.apply(text, mode);
@@ -466,6 +501,37 @@ impl Engine {
         let snapshot = st.snapshot(true);
         self.inner.release(st);
         snapshot
+    }
+
+    /// The two files of a pair are in step with the document `text`: brought
+    /// back to it later (an undo), its paragraphs are the same ones again,
+    /// with these translations.
+    pub fn remember_pair(&self, text: &str) {
+        let mut st = self.inner.lock();
+        if st.doc.text() != text {
+            return;
+        }
+        st.doc.remember_pair();
+        st.in_step = st
+            .doc
+            .segments()
+            .iter()
+            .filter_map(|s| {
+                let m = st.meta.get(&s.id)?;
+                if m.translated_hash != Some(s.hash) || m.is_standin(s.hash) {
+                    return None;
+                }
+                Some((s.id, (s.hash, m.translation.clone()?)))
+            })
+            .collect();
+    }
+
+    /// Whether paragraph `id`, gone from the document, read as `now` does
+    /// when the pair was last in step.
+    pub fn read_as(&self, id: SegmentId, now: SegmentId) -> bool {
+        let st = self.inner.lock();
+        let hash = st.doc.get(now).map(|s| s.hash);
+        hash.is_some() && st.in_step.get(&id).map(|(hash, _)| *hash) == hash
     }
 
     /// Each translatable segment with text, in order: its id and its
@@ -604,6 +670,14 @@ impl Engine {
             st.meta.remove(id);
             st.held.remove(id);
         }
+        for id in &report.changed {
+            if st.meta.get(id).is_some_and(|m| m.forced) {
+                st.cancel(*id);
+                if let Some(m) = st.meta.get_mut(id) {
+                    m.forced = false;
+                }
+            }
+        }
         // What the user just edited goes ahead of any backlog, once it has
         // stayed unchanged for the edit delay.
         let edited: HashSet<SegmentId> = report.added.into_iter().chain(report.changed).collect();
@@ -613,11 +687,16 @@ impl Engine {
             for id in &edited {
                 st.held.insert(*id, until);
             }
+            // One already in line would go as soon as a request slot is free.
+            st.queue.retain(|id| !edited.contains(id));
             let inner = Arc::clone(&self.inner);
             self.inner.runtime.spawn(async move {
                 tokio::time::sleep(delay).await;
                 inner.release_held(false);
             });
+        }
+        if !typed {
+            drop_other_mode(st);
         }
         self.inner.reconcile(st, &edited);
         self.inner.pump(st);
@@ -822,7 +901,10 @@ impl Engine {
             return;
         }
         let mut st = self.inner.lock();
-        let key = st.cache_key(ContentHash::of(source), st.glossary_fp(source));
+        let key = st.cache_key(
+            ContentHash::of_content(source, st.doc.mode()),
+            st.glossary_fp(source),
+        );
         if let Err(e) = self.inner.cache.put(&key, translation) {
             st.notices.push(e.to_string());
         }
@@ -905,7 +987,7 @@ impl Engine {
             return None;
         }
         let mut st = self.inner.lock();
-        let hash = ContentHash::of(source);
+        let hash = ContentHash::of_content(source, st.doc.mode());
         let fp = st.glossary_fp_toward(direction, source);
         let key = st.cache_key_toward(direction, hash, fp);
         let prev = self.inner.cache.get(&key).ok().flatten();
@@ -939,11 +1021,12 @@ impl Engine {
     /// mode and the segmentation actually changes.
     pub fn set_preamble(&self, preamble: Option<PreambleIndex>) {
         let mut st = self.inner.lock();
-        if st.preamble == preamble {
+        st.preamble = preamble;
+        let dividing = st.dividing_preamble();
+        if st.doc.preamble() == dividing.as_ref() {
             return;
         }
-        st.preamble = preamble.clone();
-        st.doc.set_preamble(preamble);
+        st.doc.set_preamble(dividing);
         if st.doc.mode() == Mode::Latex && !st.doc.text().is_empty() {
             let text = st.doc.text().to_owned();
             let report = st.doc.apply(text, Mode::Latex);
@@ -964,6 +1047,15 @@ impl Engine {
             }
         }
         self.inner.release(st);
+    }
+
+    /// Whether the documents loaded from now on have a file in the other
+    /// language, matched to them paragraph by paragraph. The two are divided
+    /// by `segment` as they are: macros of the project that make a paragraph
+    /// something else on one side only would shift all after it, or make it
+    /// look deleted. The preamble then only protects markup.
+    pub fn set_paired(&self, paired: bool) {
+        self.inner.lock().paired = paired;
     }
 
     /// The currently attached project LaTeX [`PreambleIndex`], if any.
@@ -987,8 +1079,23 @@ impl Engine {
             .filter(|s| s.kind().is_translatable())
             .map(|s| (s.id, s.hash, st.glossary_fp(s.segment.content(text))))
             .collect();
+        // A fill goes the other way round, matched with other entries.
+        let fills: HashMap<SegmentId, u64> = st
+            .doc
+            .segments()
+            .iter()
+            .filter(|s| {
+                st.running.contains_key(&s.id)
+                    && st.meta.get(&s.id).is_some_and(|m| m.fill == Some(s.hash))
+            })
+            .map(|s| {
+                let content = s.segment.content(text);
+                (s.id, st.glossary_fp_toward(st.direction.flipped(), content))
+            })
+            .collect();
         for (id, hash, fp) in current {
-            if st.running.get(&id).is_some_and(|r| r.glossary_fp != fp) {
+            let sent = fills.get(&id).copied().unwrap_or(fp);
+            if st.running.get(&id).is_some_and(|r| r.glossary_fp != sent) {
                 st.cancel(id);
             }
             let outdated = st.meta.get(&id).is_some_and(|m| {

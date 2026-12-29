@@ -99,6 +99,19 @@ export function askedAbout(place: Place): Place | null {
   return place.to > place.from ? { from: place.from, to: place.to } : null;
 }
 
+/** Where the text `asked` of a question is in `text`, its document loaded
+ * again: at `place` as before, else the only place it occurs; `null` when
+ * there is none, or several. Deleted before (empty), it stays a point. */
+export function questionPlace(place: Place, asked: string, text: string): Place | null {
+  if (!asked) {
+    const at = Math.min(place.from, text.length);
+    return { from: at, to: at };
+  }
+  if (text.slice(place.from, place.to) === asked) return { from: place.from, to: place.to };
+  const at = uniqueIndex(text, asked);
+  return at < 0 ? null : { from: at, to: at + asked.length };
+}
+
 /** The packages of `wanted` that no \usepackage line of `preamble` loads
  * (a figure accepted again after Revert, which leaves its lines in). */
 export function notLoaded(preamble: string, wanted: string[]): string[] {

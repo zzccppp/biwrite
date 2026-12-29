@@ -453,6 +453,7 @@ pub async fn assist_start(
         libraries,
         figure,
         place,
+        source: state.file().path.clone(),
     };
     let handle = tauri::async_runtime::spawn(run(job));
     state
@@ -484,6 +485,8 @@ struct Job {
     /// For a figure that is a file: how the document includes figures, and
     /// the folder TeX runs in (unknown before the first save).
     place: Option<(crate::figures::Place, Option<PathBuf>)>,
+    /// The file it is for (none before the first save).
+    source: Option<PathBuf>,
 }
 
 async fn run(job: Job) {
@@ -635,6 +638,7 @@ async fn figure_file(job: &Job, reply: &str, usage: TokenUsage) -> Result<Assist
         job.id,
         job.figure,
         place,
+        job.source.clone(),
         job.packages.as_ref(),
         reply,
         usage,
@@ -651,6 +655,7 @@ pub(crate) async fn make_figure(
     id: u64,
     format: FigureFormat,
     (place, root_dir): (crate::figures::Place, Option<PathBuf>),
+    source: Option<PathBuf>,
     packages: Option<&(BTreeSet<String>, bool)>,
     reply: &str,
     usage: TokenUsage,
@@ -663,7 +668,9 @@ pub(crate) async fn make_figure(
         std::process::id(),
         state.label
     ));
-    let stem = figures::free_stem(&state.figures, &place, root_dir.as_deref(), &answer, "pdf");
+    // Kept until the figure waits for a save, which holds its names then.
+    let name = figures::free_name(&state.figures, &place, root_dir.as_deref(), &answer, "pdf");
+    let stem = name.stem.clone();
     let label = stem
         .strip_prefix(&place.stem_prefix)
         .unwrap_or(&stem)
@@ -761,10 +768,13 @@ pub(crate) async fn make_figure(
         }
     };
     let _ = std::fs::remove_dir_all(&work);
-    state.figures.wait(Waiting {
-        reference: reference.clone(),
-        files,
-    });
+    state.figures.wait(
+        source.as_deref(),
+        Waiting {
+            reference: reference.clone(),
+            files,
+        },
+    );
     state.figures.made().insert(id, made);
     let (missing_packages, preamble_here) = match packages {
         Some((loaded, here)) => (

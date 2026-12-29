@@ -646,7 +646,8 @@ pub async fn assist_check_cancel(app: AppHandle, state: Doc, id: u64) -> Command
 }
 
 /// A picture of its own (a PDF figure): its document, and where the
-/// picture and the lines before `\begin{document}` are in it (bytes).
+/// picture and the lines before `\begin{document}` are in it (bytes). The
+/// common TikZ libraries are loaded in any case: only this file uses them.
 fn standalone(picture: &str, preamble: &str) -> (String, Range<usize>, Range<usize>) {
     let mut doc = String::from("\\documentclass[border=3pt]{standalone}\n");
     if !preamble.contains("{pgfplots}") && !preamble.contains("{tikz}") {
@@ -658,6 +659,9 @@ fn standalone(picture: &str, preamble: &str) -> (String, Range<usize>, Range<usi
         doc.push('\n');
     }
     let pre = pre_start..doc.len();
+    doc.push_str(
+        "\\usetikzlibrary{arrows.meta,backgrounds,calc,fit,positioning,shapes.geometric}\n",
+    );
     doc.push_str("\\begin{document}\n");
     let start = doc.len();
     doc.push_str(picture.trim());

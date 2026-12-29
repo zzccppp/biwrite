@@ -30,6 +30,14 @@ pub fn bilingual_markdown<F>(
 where
     F: FnMut(&DocSegment) -> Option<Insert>,
 {
+    bilingual_markdown_by_segment(doc, |seg| (direction, translation(seg)))
+}
+
+/// After an early swap, some paragraphs still have their original language.
+pub fn bilingual_markdown_by_segment<F>(doc: &DocumentModel, mut lookup: F) -> Bilingual
+where
+    F: FnMut(&DocSegment) -> (Direction, Option<Insert>),
+{
     let text = doc.text();
     let mut blocks: Vec<String> = Vec::new();
     let mut missing = 0;
@@ -40,7 +48,8 @@ where
             blocks.push(source.to_owned());
             continue;
         }
-        let shaped = translation(seg).map(|ins| match ins.exact {
+        let (direction, translation) = lookup(seg);
+        let shaped = translation.map(|ins| match ins.exact {
             true => ins.text,
             false => fit(ins.text.trim(), s.kind, doc.mode(), s.content(text)),
         });

@@ -5,28 +5,43 @@
   import type { Direction, PromptView } from "../types";
 
   let direction = $state<Direction>("en-zh");
-  let prompt = $state<PromptView | null>(null);
-  let text = $state("");
-  let status = $state<string | null>(null);
+  const blank = () => ({ prompt: null as PromptView | null, text: "", status: null as string | null, busy: false });
+  const drafts = $state({ "en-zh": blank(), "zh-en": blank() });
 
   async function load(d: Direction): Promise<void> {
     direction = d;
-    status = null;
+    const draft = drafts[d];
+    if (draft.busy) return;
+    draft.status = null;
+    // What was typed for it stays.
+    if (draft.prompt) return;
+    draft.busy = true;
     try {
-      prompt = await settingsIpc.getPrompt(d);
-      text = prompt.text;
+      draft.prompt = await settingsIpc.getPrompt(d);
+      draft.text = draft.prompt.text;
     } catch (err) {
-      status = errorMessage(err);
+      draft.status = errorMessage(err);
+    } finally {
+      draft.busy = false;
     }
   }
 
   async function save(reset = false): Promise<void> {
+    const draft = drafts[direction];
+    if (!draft.prompt || draft.busy) return;
+    const submitted = draft.text;
+    draft.busy = true;
+    draft.status = null;
     try {
-      prompt = await settingsIpc.savePrompt(direction, reset ? "" : text);
-      text = prompt.text;
-      status = reset ? t("prompt.restored") : t("prompt.saved");
+      draft.prompt = await settingsIpc.savePrompt(direction, reset ? "" : submitted);
+      if (draft.text === submitted) {
+        draft.text = draft.prompt.text;
+        draft.status = reset ? t("prompt.restored") : t("prompt.saved");
+      }
     } catch (err) {
-      status = errorMessage(err);
+      draft.status = errorMessage(err);
+    } finally {
+      draft.busy = false;
     }
   }
 
@@ -45,19 +60,19 @@
   {/each}
 </div>
 
-<textarea class="textarea" rows="7" bind:value={text} spellcheck="false"></textarea>
+<textarea class="textarea" rows="7" disabled={!drafts[direction].prompt} bind:value={drafts[direction].text} spellcheck="false"></textarea>
 <div class="row actions">
-  <button class="btn primary" onclick={() => save()} disabled={!prompt || text === prompt.text}>
+  <button class="btn primary" onclick={() => save()} disabled={drafts[direction].busy || !drafts[direction].prompt || drafts[direction].text === drafts[direction].prompt?.text}>
     {t("common.save")}
   </button>
-  <button class="btn" onclick={() => save(true)} disabled={!prompt || prompt.isDefault}>{t("common.default")}</button>
+  <button class="btn" onclick={() => save(true)} disabled={drafts[direction].busy || !drafts[direction].prompt || drafts[direction].prompt?.isDefault}>{t("common.default")}</button>
   <span class="spacer"></span>
-  <button class="btn" onclick={() => settingsIpc.revealPrompts().catch((e) => (status = errorMessage(e)))}>
+  <button class="btn" onclick={() => settingsIpc.revealPrompts().catch((e) => (drafts[direction].status = errorMessage(e)))}>
     {t("prompt.reveal")}
   </button>
 </div>
 <p class="hint">
-  {status ?? t("prompt.hint")}
+  {drafts[direction].status ?? t("prompt.hint")}
 </p>
 
 <style>

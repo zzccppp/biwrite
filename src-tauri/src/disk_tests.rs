@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::commands::{Overwrite, open_path, swap, write_document, write_document_with};
-use crate::disk_commands::{DiskView, adopt, check, ignore, reload, reopen, repair};
+use crate::disk_commands::{DiskView, adopt, adopt_as_read, check, ignore, reload, reopen, repair};
 use crate::error::CommandError;
 use crate::pair_tests::{app_state, settle};
 use crate::pairing::{self, MirrorProblem};
@@ -121,6 +121,31 @@ async fn an_ignored_change_is_not_reported_again_but_still_not_written_over() {
     assert_eq!(
         check(&state, state.engine.document() + 1).await.unwrap(),
         None
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The line endings of the version loaded again are the document's from then
+/// on, and the window is told.
+#[tokio::test]
+async fn a_document_loaded_again_reports_its_line_endings() {
+    let dir = temp("reload-eol");
+    let (state, en, _) = opened(&dir, false).await;
+    let theirs = EN.replace("three steps", "four steps");
+    std::fs::write(&en, theirs.replace('\n', "\r\n")).unwrap();
+    let document = state.engine.document();
+    let read = reload(&state, document).await.unwrap().unwrap();
+    assert_eq!(read, theirs);
+    state.engine.update(read.clone());
+    assert_eq!(
+        adopt_as_read(&state, document, &read).await.unwrap(),
+        Some(biwrite_core::LineEnding::Crlf)
+    );
+    std::fs::write(&en, EN).unwrap();
+    assert_eq!(
+        adopt_as_read(&state, document, &read).await.unwrap(),
+        None,
+        "changed again meanwhile"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -409,6 +434,43 @@ async fn a_saved_edit_reaches_the_paired_file_loaded_again() {
     assert!(zh_now.contains("整理表格"), "their fix stays: {zh_now}");
     // The mock translator reverses the text.
     assert!(zh_now.contains(".scitsitats emos sdrocer"), "{zh_now}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Of two paragraphs that read the same, only the edited one is translated
+/// afresh when the paired file is loaded again.
+#[tokio::test]
+async fn an_unedited_paragraph_like_an_edited_one_keeps_its_translation() {
+    let dir = temp("behind-duplicate");
+    let (state, en, zh) = opened(&dir, true).await;
+    let theirs = ZH.replace("准备表格", "整理表格");
+    std::fs::write(&zh, theirs).unwrap();
+    let repeated = "Our method prepares tables in three steps.";
+    let mine = EN.replace(
+        "First, it profiles each column and records statistics.",
+        repeated,
+    );
+    state.engine.update(mine.clone());
+    settle(&state).await;
+    let saved = write_document(&state, en, mine.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.mirror.unwrap().problem,
+        Some(MirrorProblem::ChangedOnDisk)
+    );
+    repair(&state, mine, state.engine.document())
+        .await
+        .unwrap()
+        .unwrap();
+    settle(&state).await;
+    pairing::save_mirror(&state).await.unwrap().unwrap();
+    let actual = std::fs::read_to_string(&zh).unwrap();
+    assert!(actual.contains("我们的方法分三步整理表格。"), "{actual}");
+    assert!(
+        actual.contains(&repeated.chars().rev().collect::<String>()),
+        "{actual}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

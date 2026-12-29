@@ -34,7 +34,7 @@ const TEST_ANSWER_CHARS: usize = 400;
 
 /// Ask `model` one of the small tasks of a keep-alive (a different one each
 /// time) and give the question with its answer.
-async fn ask_test(model: &dyn ChatModel, wait: Duration) -> CommandResult<TestAnswer> {
+pub(crate) async fn ask_test(model: &dyn ChatModel, wait: Duration) -> CommandResult<TestAnswer> {
     let (system, question) = biwrite_providers::test_question();
     let request = ChatRequest {
         purpose: "test".to_owned(),
@@ -64,7 +64,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|e| CommandError::Settings(format!("keychain: {e}")))
 }
 
-fn new_provider_id() -> String {
+pub(crate) fn new_provider_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let n = std::collections::hash_map::RandomState::new()
         .build_hasher()
@@ -79,7 +79,10 @@ pub async fn get_settings(state: Doc) -> CommandResult<SettingsView> {
 
 /// Add (empty `id`) or update a provider.
 #[tauri::command]
-pub async fn save_provider(state: Doc, provider: ProviderConfig) -> CommandResult<SettingsView> {
+pub async fn save_provider(
+    state: Doc,
+    provider: ProviderConfig,
+) -> CommandResult<(SettingsView, String)> {
     let mut config = provider
         .clone()
         .validated()
@@ -117,6 +120,7 @@ pub async fn save_provider(state: Doc, provider: ProviderConfig) -> CommandResul
                     entry.has_key = false;
                     entry.key_count = 0;
                     entry.key_parts = 0;
+                    entry.key_ignored.clear();
                 }
             }
             None if provider.id.is_empty() => s.providers.push(ProviderEntry {
@@ -144,7 +148,7 @@ pub async fn save_provider(state: Doc, provider: ProviderConfig) -> CommandResul
     if is_active {
         state.apply_active_provider()?;
     }
-    Ok(state.settings_view())
+    Ok((state.settings_view(), id))
 }
 
 #[tauri::command]
@@ -212,6 +216,8 @@ pub async fn set_api_key(state: Doc, id: String, key: String) -> CommandResult<S
     state.settings_writable()?;
     let keys: Vec<String> = named.iter().map(|k| k.key.clone()).collect();
     let count = keys.len();
+    let fingerprints: std::collections::BTreeSet<_> =
+        keys.iter().map(|k| key_fingerprint(k)).collect();
     let store = state.secrets.clone();
     let account = id.clone();
     let parts = blocking(move || secrets::set_keys(store.as_ref(), &account, &keys, None)).await?;
@@ -220,6 +226,7 @@ pub async fn set_api_key(state: Doc, id: String, key: String) -> CommandResult<S
         if let Some(entry) = s.provider_mut(&id) {
             entry.key_names.clear();
             entry.key_through.clear();
+            entry.key_ignored.retain(|k| fingerprints.contains(k));
         }
     }
     remember_names(&state, &id, &named);
@@ -469,6 +476,7 @@ pub async fn replace_api_key(
     if let Some(entry) = state.settings().provider_mut(&id) {
         let name = entry.key_names.remove(&old);
         entry.key_through.remove(&old);
+        entry.key_ignored.remove(&old);
         match new_name.or(name) {
             Some(name) => {
                 entry.key_names.insert(fresh, name);
@@ -630,7 +638,8 @@ pub async fn set_key_ignored(
     let _keys = state.keys_lock.lock().await;
     let is_active = {
         let mut s = state.settings();
-        let entry = s.provider_mut(&id).ok_or_else(|| not_found(&id))?;
+        let mut updated = s.clone();
+        let entry = updated.provider_mut(&id).ok_or_else(|| not_found(&id))?;
         let changed = if ignored {
             entry.key_ignored.insert(fingerprint.clone())
         } else {
@@ -640,7 +649,8 @@ pub async fn set_key_ignored(
             drop(s);
             return Ok(state.settings_view());
         }
-        state.persist(&s)?;
+        state.persist(&updated)?;
+        *s = updated;
         s.active_provider == id
     };
     if ignored {
@@ -846,6 +856,7 @@ pub async fn remove_api_key(
     if let Some(entry) = state.settings().provider_mut(&id) {
         entry.key_names.remove(&fingerprint);
         entry.key_through.remove(&fingerprint);
+        entry.key_ignored.remove(&fingerprint);
     }
     update_key_count(&state, &id, count, parts)
 }
@@ -857,6 +868,9 @@ pub async fn clear_api_key(state: Doc, id: String) -> CommandResult<SettingsView
     let store = state.secrets.clone();
     let account = id.clone();
     blocking(move || secrets::delete_keys(store.as_ref(), &account)).await?;
+    if let Some(entry) = state.settings().provider_mut(&id) {
+        entry.key_ignored.clear();
+    }
     update_key_count(&state, &id, 0, 0)
 }
 
@@ -1234,6 +1248,109 @@ mod tests {
             max_retries: None,
             long_context: None,
         }
+    }
+
+    const POOL_ID: &str = "fixture-pool";
+    const KEY_A: &str = "sk-fixture-aaaaaaaaaaaaaaaaaaaa";
+    const KEY_B: &str = "sk-fixture-bbbbbbbbbbbbbbbbbbbb";
+    const KEY_C: &str = "sk-fixture-cccccccccccccccccccc";
+
+    async fn test_pool(name: &str) -> (std::path::PathBuf, Doc) {
+        let dir = std::env::temp_dir().join(format!("biwrite-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = crate::pair_tests::app_state(&dir);
+        let mut config = cfg(ProviderKind::OpenaiCompatible, "https://fixture.invalid/v1");
+        config.id = POOL_ID.into();
+        config.key_concurrency = Some(2);
+        {
+            let mut s = state.settings();
+            s.providers.push(ProviderEntry {
+                config,
+                has_key: false,
+                key_count: 0,
+                key_names: Default::default(),
+                key_through: Default::default(),
+                key_parts: 0,
+                key_ignored: Default::default(),
+            });
+            s.active_provider = POOL_ID.into();
+            s.match_pool = true;
+        }
+        set_api_key(
+            state.clone(),
+            POOL_ID.into(),
+            [KEY_A, KEY_B, KEY_C].join("\r\n"),
+        )
+        .await
+        .unwrap();
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn pool_changes_count_only_current_ignored_keys() {
+        let (dir, state) = test_pool("pool-count").await;
+        let ignore =
+            |key: &str| set_key_ignored(state.clone(), POOL_ID.into(), key_fingerprint(key), true);
+        let check = |view: SettingsView, expected| {
+            assert_eq!(view.effective_concurrency, expected);
+            assert_eq!(state.engine.settings().concurrency, expected);
+        };
+        check(ignore(KEY_A).await.unwrap(), 4);
+        check(
+            remove_api_key(state.clone(), POOL_ID.into(), 1, key_tail(KEY_A))
+                .await
+                .unwrap(),
+            4,
+        );
+        check(ignore(KEY_B).await.unwrap(), 2);
+        check(
+            replace_api_key(
+                state.clone(),
+                POOL_ID.into(),
+                1,
+                key_tail(KEY_B),
+                KEY_A.into(),
+            )
+            .await
+            .unwrap(),
+            4,
+        );
+        check(ignore(KEY_C).await.unwrap(), 2);
+        let set = |keys: &[&str]| set_api_key(state.clone(), POOL_ID.into(), keys.join("\n"));
+        check(set(&[KEY_B, KEY_C]).await.unwrap(), 2);
+        check(set(&[KEY_A, KEY_B]).await.unwrap(), 4);
+        check(ignore(KEY_A).await.unwrap(), 2);
+        clear_api_key(state.clone(), POOL_ID.into()).await.unwrap();
+        check(set(&[KEY_A, KEY_B]).await.unwrap(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn setting_key_aside_can_be_retried_after_save_failure() {
+        let (dir, state) = test_pool("ignore-key-save").await;
+        let path = &state.paths.settings;
+        let fingerprint = key_fingerprint(KEY_A);
+        let change =
+            |ignored| set_key_ignored(state.clone(), POOL_ID.into(), fingerprint.clone(), ignored);
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert!(change(true).await.is_err());
+        assert!(
+            state.settings().active().key_ignored.is_empty(),
+            "failed save changed the live settings"
+        );
+        assert_eq!(state.engine.settings().concurrency, 6);
+        std::fs::remove_dir(path).unwrap();
+        for (ignored, concurrency) in [(true, 4), (false, 6)] {
+            let view = change(ignored).await.unwrap();
+            assert_eq!(view.effective_concurrency, concurrency);
+            assert_eq!(state.engine.settings().concurrency, concurrency);
+            let loaded = crate::settings::load(path);
+            assert_eq!(loaded.active().key_ignored.contains(&fingerprint), ignored);
+            let keys = crate::provider_state::key_fn(&state.secrets, loaded.active())().unwrap();
+            assert_eq!(keys.iter().any(|key| key == KEY_A), !ignored);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

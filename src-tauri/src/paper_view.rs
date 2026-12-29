@@ -14,8 +14,8 @@ use biwrite_core::{Direction, LatexEngine, Mode, PreambleIndex};
 use biwrite_latex as latex;
 use serde::Serialize;
 
-use crate::error::CommandResult;
-use crate::latex_commands::{canonical, project, relative};
+use crate::error::{CommandError, CommandResult};
+use crate::latex_commands::{Project, canonical, project, relative};
 use crate::state::{Doc, Document};
 
 /// Most bytes of the files read for the view.
@@ -70,12 +70,16 @@ enum Item {
 
 struct Walk<'a> {
     state: &'a Document,
-    dir: PathBuf,
+    reader: SourceReader,
     open: PathBuf,
     editor: &'a str,
     /// The language the pane shows is Chinese.
     zh: bool,
     preamble: PreambleIndex,
+}
+
+struct SourceReader {
+    dir: PathBuf,
     seen: HashSet<PathBuf>,
     budget: usize,
 }
@@ -114,7 +118,15 @@ fn plain_name(name: &str) -> String {
         .to_owned()
 }
 
-impl Walk<'_> {
+impl SourceReader {
+    fn new(dir: PathBuf, root: &Path) -> Self {
+        Self {
+            dir,
+            seen: HashSet::from([root.to_owned()]),
+            budget: BUDGET,
+        }
+    }
+
     /// The project file `name` names, once.
     fn find(&mut self, name: &str) -> Option<PathBuf> {
         if name.is_empty() || name.contains('\\') || name.contains('#') {
@@ -126,13 +138,21 @@ impl Walk<'_> {
         } else {
             self.dir.join(format!("{name}.tex"))
         };
-        let path = canonical(&path);
+        let path = path.canonicalize().ok()?;
         (path.starts_with(&self.dir) && path.is_file() && self.seen.insert(path.clone()))
             .then_some(path)
     }
 
     fn read(&mut self, path: &Path) -> Option<String> {
-        let bytes = std::fs::read(path).ok()?;
+        use std::io::Read;
+        let file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() > self.budget as u64 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(self.budget as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
         self.budget = self.budget.checked_sub(bytes.len())?;
         Some(
             biwrite_core::TextFile::decode(bytes)
@@ -142,6 +162,73 @@ impl Walk<'_> {
         )
     }
 
+    fn collect(
+        &mut self,
+        path: &Path,
+        open: &Path,
+        editor: &str,
+        depth: usize,
+        files: &mut Vec<SourceFile>,
+    ) {
+        let Some(file) = relative(path, &self.dir) else {
+            return;
+        };
+        let text = if path == open {
+            editor.to_owned()
+        } else if let Some(text) = self.read(path) {
+            text
+        } else {
+            return;
+        };
+        let children = if depth > 0 {
+            includes(&text)
+        } else {
+            Vec::new()
+        };
+        files.push(SourceFile { file, text });
+        for (_, _, name) in children {
+            if let Some(child) = self.find(&name) {
+                self.collect(&child, open, editor, depth - 1, files);
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct SourceFile {
+    pub file: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub struct ProjectSources {
+    folder: String,
+    root: String,
+    pub files: Vec<SourceFile>,
+}
+
+pub(crate) fn sources(p: &Project, editor: &str) -> ProjectSources {
+    let mut files = Vec::new();
+    let mut reader = SourceReader::new(p.dir.clone(), &p.root);
+    reader.collect(&p.root, &p.path, editor, DEPTH, &mut files);
+    ProjectSources {
+        folder: p.dir.display().to_string(),
+        root: relative(&p.root, &p.dir).unwrap_or_default(),
+        files,
+    }
+}
+
+#[tauri::command]
+pub async fn latex_sources(state: Doc) -> CommandResult<Option<ProjectSources>> {
+    tokio::task::spawn_blocking(move || {
+        let p = project(&state).ok()?;
+        Some(sources(&p, &state.engine.text()))
+    })
+    .await
+    .map_err(|e| CommandError::Task(e.to_string()))
+}
+
+impl Walk<'_> {
     /// The paragraphs of `text` (of `file`) with their translations.
     fn blocks(&self, file: &Path, text: &str) -> Vec<(usize, PaperBlock)> {
         let chinese = crate::pairing::is_chinese(text);
@@ -236,10 +323,10 @@ impl Walk<'_> {
         if *file == self.open {
             items.push(Item::Open);
             for (_, _, name) in found {
-                let Some(sub) = (depth > 0).then(|| self.find(&name)).flatten() else {
+                let Some(sub) = (depth > 0).then(|| self.reader.find(&name)).flatten() else {
                     continue;
                 };
-                let Some(sub_text) = self.read(&sub) else {
+                let Some(sub_text) = self.reader.read(&sub) else {
                     continue;
                 };
                 let inner = self.walk(&sub, &sub_text, depth - 1);
@@ -250,20 +337,20 @@ impl Walk<'_> {
             }
             return items;
         }
-        let rel = relative(file, &self.dir).unwrap_or_default();
+        let rel = relative(file, &self.reader.dir).unwrap_or_default();
         let mut blocks = self.blocks(file, text).into_iter().peekable();
         let mut run: Vec<PaperBlock> = Vec::new();
         for (at, _, name) in found {
             while let Some((_, block)) = blocks.next_if(|(start, _)| *start < at) {
                 run.push(block);
             }
-            let Some(sub) = (depth > 0).then(|| self.find(&name)).flatten() else {
+            let Some(sub) = (depth > 0).then(|| self.reader.find(&name)).flatten() else {
                 continue;
             };
             let sub_text = if sub == self.open {
                 self.editor.to_owned()
             } else {
-                let Some(t) = self.read(&sub) else {
+                let Some(t) = self.reader.read(&sub) else {
                     continue;
                 };
                 t
@@ -308,18 +395,15 @@ pub(crate) fn paper_view(state: &Document, text: &str) -> Option<PaperView> {
     let preamble = crate::project_translate::project_preamble(&p.dir, &p.root, &p.root_text);
     state.engine.set_preamble(Some(preamble.clone()));
     let zh = state.engine.direction() == Direction::EnZh;
+    let root = canonical(&p.root);
     let mut walk = Walk {
         state,
-        dir: canonical(&p.dir),
+        reader: SourceReader::new(canonical(&p.dir), &root),
         open: canonical(&p.path),
         editor: text,
         zh,
         preamble,
-        seen: HashSet::new(),
-        budget: BUDGET,
     };
-    let root = canonical(&p.root);
-    walk.seen.insert(root.clone());
     let root_text = if root == walk.open {
         text.to_owned()
     } else {
@@ -357,5 +441,47 @@ mod tests {
         let names: Vec<String> = includes(text).into_iter().map(|(_, _, n)| n).collect();
         assert_eq!(names, ["sections/intro", "./b.tex", "c"]);
         assert_eq!(plain_name("./b.tex"), "b");
+    }
+
+    #[test]
+    fn sidebar_sources_follow_live_includes_within_project_and_limits() {
+        use std::fs;
+        let tmp = std::env::temp_dir().join(format!("biwrite-sources-{}", std::process::id()));
+        let dir = tmp.join("paper");
+        fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let root = dir.join("main.tex");
+        let open = dir.join("part.tex");
+        fs::write(
+            &root,
+            r"\input{part}\input{../outside}\input{link}\input{big}",
+        )
+        .unwrap();
+        fs::write(&open, "saved").unwrap();
+        fs::write(tmp.join("outside.tex"), "external").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.join("outside.tex"), dir.join("link.tex")).unwrap();
+        fs::File::create(dir.join("big.tex"))
+            .unwrap()
+            .set_len(BUDGET as u64)
+            .unwrap();
+        for n in 0..DEPTH {
+            fs::write(
+                dir.join(format!("{n}.tex")),
+                format!(r"\include{{main}}\input{{{}}}", n + 1),
+            )
+            .unwrap();
+        }
+        let mut reader = SourceReader::new(dir, &root);
+        let mut files = Vec::new();
+        let live = r"\subfile{0}\input{0}";
+        reader.collect(&root, &open, live, DEPTH, &mut files);
+        assert_eq!(files.len(), DEPTH + 1);
+        assert_eq!(files[0].file, "main.tex");
+        assert_eq!(files[1].text, live);
+        for (n, file) in files[2..].iter().enumerate() {
+            assert_eq!(file.file, format!("{n}.tex"));
+        }
+        fs::remove_dir_all(tmp).unwrap();
     }
 }

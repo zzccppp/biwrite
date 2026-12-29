@@ -86,6 +86,9 @@
     onactivate(id, el.getBoundingClientRect().top - pane.getBoundingClientRect().top, sentence);
   }
 
+  /** Space kept above a sentence taller than the pane. */
+  const REVEAL_MARGIN = 24;
+
   // The cursor's sentence, marked for a moment: the same sentence of the
   // translation when both have as many, it lies in about the same place and
   // its numbers and names are the source sentence's, else the whole block.
@@ -97,15 +100,13 @@
     const block = blocks.get(m.id);
     if (!block) return;
     unmark?.();
-    const view = pane.getBoundingClientRect();
-    const at = block.getBoundingClientRect();
-    if (at.bottom < view.top || at.top > view.bottom) block.scrollIntoView({ block: "center" });
     const box = block.querySelector<HTMLElement>(".zh");
     const current = untrack(
       () => session.states.get(m.id)?.status === "translated" && !session.localStale.has(m.id),
     );
-    const shown = box && current ? shownText(box) : "";
-    const bounds = sentenceBounds(shown);
+    const { text: shown, atoms } =
+      box && current ? shownText(box, untrack(() => session.mode)) : { text: "", atoms: [] };
+    const bounds = sentenceBounds(shown, atoms);
     const candidate = bounds.length === m.count ? bounds[m.index] : undefined;
     const sentence =
       candidate &&
@@ -114,6 +115,13 @@
         ? candidate
         : undefined;
     const range = box && sentence ? textRange(box, sentence.start, sentence.end) : null;
+    const view = pane.getBoundingClientRect();
+    const at = (range ?? block).getBoundingClientRect();
+    if (range ? at.top < view.top || at.bottom > view.bottom : at.bottom < view.top || at.top > view.bottom) {
+      // To the middle, or from its start if the pane can't hold it.
+      const room = Math.max(REVEAL_MARGIN, (pane.clientHeight - at.height) / 2);
+      pane.scrollTop += at.top - view.top - room;
+    }
     if (range && "highlights" in CSS) {
       CSS.highlights.set("bw-locate", new Highlight(range));
       unmark = () => CSS.highlights.delete("bw-locate");

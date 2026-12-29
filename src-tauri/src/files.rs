@@ -189,16 +189,31 @@ pub async fn read_small_file(path: PathBuf, max_bytes: u64) -> CommandResult<Vec
     .map_err(|e| CommandError::Task(e.to_string()))?
 }
 
+pub enum Unsaved<'a> {
+    Glossary,
+    Documents(&'a [String]),
+}
+
 /// Ask whether unsaved changes may be discarded.
 pub fn ask_discard<R: Runtime>(
     app: &AppHandle<R>,
     parent: Option<&Window<R>>,
-    names: &[String],
+    unsaved: Unsaved<'_>,
     on_answer: impl FnOnce(bool) + Send + 'static,
 ) {
-    let message = match names {
-        [] | [_] => "Your document has unsaved changes. Discard them?".to_owned(),
-        _ => format!(
+    #[cfg(test)]
+    if let Some(dialog) = tauri::Manager::try_state::<crate::window_tests::DiscardDialog>(app) {
+        let mut pending = dialog.0.lock().unwrap();
+        assert!(pending.is_none(), "a discard dialog is already open");
+        *pending = Some(Box::new(on_answer));
+        return;
+    }
+    let message = match unsaved {
+        Unsaved::Glossary => "Your glossary has unsaved changes. Discard them?".to_owned(),
+        Unsaved::Documents([] | [_]) => {
+            "Your document has unsaved changes. Discard them?".to_owned()
+        }
+        Unsaved::Documents(names) => format!(
             "{} documents have unsaved changes: {}. Discard them?",
             names.len(),
             names.join(", ")
@@ -221,9 +236,14 @@ pub fn ask_discard<R: Runtime>(
 
 pub async fn confirm_discard<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) -> bool {
     let (tx, rx) = oneshot::channel();
-    ask_discard(app, Some(&window.as_ref().window()), &[], move |ok| {
-        let _ = tx.send(ok);
-    });
+    ask_discard(
+        app,
+        Some(&window.as_ref().window()),
+        Unsaved::Documents(&[]),
+        move |ok| {
+            let _ = tx.send(ok);
+        },
+    );
     rx.await.unwrap_or(false)
 }
 

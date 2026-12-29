@@ -5,6 +5,8 @@
 // after it. A sentence of the translation is matched to the source sentence
 // in the same place of its paragraph.
 
+import type { Mode } from "./types";
+
 /** Abbreviations after which a period does not end a sentence. The same as
  * biwrite_core::assist's (a test compares them). */
 export const ABBREVIATIONS = [
@@ -43,8 +45,10 @@ export interface Place {
   end: number;
 }
 
-/** The sentences of `text` in order, without the blank text around them. */
-export function sentenceBounds(text: string): Bounds[] {
+/** The sentences of `text` in order, without the blank text around them.
+ * No mark inside `atoms` (formulas, code, citations) ends one. */
+export function sentenceBounds(text: string, atoms: Bounds[] = []): Bounds[] {
+  const inside = (i: number) => atoms.some((a) => a.start <= i && i < a.end);
   const out: Bounds[] = [];
   let start = 0;
   const close = (end: number) => {
@@ -60,9 +64,9 @@ export function sentenceBounds(text: string): Bounds[] {
   while (i < text.length) {
     const c = text[i];
     const at = i++;
-    if (!MARKS.includes(c)) continue;
+    if (!MARKS.includes(c) || inside(at)) continue;
     // Marks and closing quotes or brackets right after it are its own.
-    while (i < text.length && (MARKS.includes(text[i]) || CLOSERS.includes(text[i]))) i++;
+    while (i < text.length && (MARKS.includes(text[i]) || CLOSERS.includes(text[i])) && !inside(i)) i++;
     // A no-break space (`~`) keeps it going.
     const breakAfter = i === text.length || (text[i] !== "\u00a0" && /\s/.test(text[i]));
     if (FULL_STOPS.includes(c) || (breakAfter && !(c === "." && goesOn(text.slice(0, at + 1), text.slice(i))))) {
@@ -192,11 +196,23 @@ function shownNodes(root: Node): Text[] {
   return out;
 }
 
-/** The text of `root` as shown (without KaTeX's hidden MathML). */
-export function shownText(root: Node): string {
-  return shownNodes(root)
-    .map((n) => n.data)
-    .join("");
+/** What the backend keeps whole when it splits the source (its protected
+ * spans), as shown. `\texttt` is text there, unlike Markdown's code. */
+const ATOMS = ".katex, .math-error, .fmt-cite, .fmt-ref";
+
+/** The text of `root` as shown (without KaTeX's hidden MathML), and where in
+ * it the parts are that no sentence ends in. */
+export function shownText(root: Element, mode: Mode): { text: string; atoms: Bounds[] } {
+  const whole = mode === "markdown" ? `${ATOMS}, code` : ATOMS;
+  const atoms: Bounds[] = [];
+  let text = "";
+  for (const node of shownNodes(root)) {
+    const start = text.length;
+    text += node.data;
+    const atom = node.parentElement?.closest(whole);
+    if (atom && root.contains(atom)) atoms.push({ start, end: text.length });
+  }
+  return { text, atoms };
 }
 
 /** The offset in `shownText` of position `offset` of `node` inside `root`. */

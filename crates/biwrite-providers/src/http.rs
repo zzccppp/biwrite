@@ -49,7 +49,11 @@ impl Core {
         Ok(Self {
             client: client(&config.base_url)?,
             identity: config.cache_identity(),
-            keys: KeyPool::new(&config.name, keys, config.key_concurrency),
+            keys: {
+                let mut pool = KeyPool::new(&config.name, keys, config.key_concurrency);
+                pool.allow_anonymous = config.allows_anonymous();
+                pool
+            },
             config,
             prompts,
             observer,

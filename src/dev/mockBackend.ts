@@ -43,6 +43,7 @@ function clone<T>(value: T): T {
 }
 
 /** `dev/mock.html?latex` opens the sample LaTeX paper (its PDF: dev/sample.pdf). */
+const chatDefaults = { kind: "openai_compatible", wireApi: "chat", model: "", effort: "low", serviceTier: null, keyConcurrency: null, maxRetries: null } as const;
 const PARAMS = new URLSearchParams(window.location.search);
 const LATEX = PARAMS.has("latex");
 /** `includes`: the sample paper also reads its appendix (and names a file
@@ -150,10 +151,20 @@ function paragraphIndices(): number[] {
 
 /** A part of the sample project, opened from the file menu. */
 const APPENDIX_FILE = "sections/appendix.tex";
+const PROJECT_FOLDER = "/Users/me/papers/gnn-icl";
+const MAIN_FILE = ZH_FILE ? "paper_zh.tex" : "paper.tex";
 const APPENDIX = `\\section{Appendix}
 The appendix lists the datasets used in the experiments. Each dataset comes with its split and its number of classes.
 
 We also report the running time of every method on each dataset, measured on one machine.
+
+\\begin{table}
+\\caption{Sample sizes}
+\\end{table}
+
+\\begin{figure}
+\\caption{Example layout}
+\\end{figure}
 `;
 
 const state = {
@@ -166,6 +177,9 @@ const state = {
   /** The project file open (relative), and the text each other one had. */
   file: "",
   files: {} as Record<string, string>,
+  revealedFiles: [] as string[],
+  fileRequests: [] as { paperOnly: boolean; hidden: string[] }[],
+  sourceRequests: 0,
   direction: (ZH_FILE && !WRONG ? "zh-en" : "en-zh") as "en-zh" | "zh-en",
   /** The direction in which the editor holds the file's own language. */
   home: (ZH_FILE && !WRONG ? "zh-en" : "en-zh") as "en-zh" | "zh-en",
@@ -256,6 +270,7 @@ const state = {
     docNote: "",
     presets: [
       {
+        group: "platform",
         name: RELAY.name,
         kind: "openai_compatible",
         wireApi: "responses",
@@ -267,6 +282,7 @@ const state = {
         maxRetries: 10,
       },
       {
+        group: "platform",
         name: "AnyRouter (Claude Fable 5.1)",
         kind: "anthropic",
         wireApi: "chat",
@@ -278,6 +294,7 @@ const state = {
         maxRetries: 10,
       },
       {
+        group: "domestic",
         name: "DeepSeek",
         kind: "openai_compatible",
         wireApi: "chat",
@@ -288,6 +305,27 @@ const state = {
         keyConcurrency: null,
         maxRetries: null,
       },
+      { group: "official", name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", ...chatDefaults },
+      { group: "official", name: "xAI", baseUrl: "https://api.x.ai/v1", ...chatDefaults },
+      { group: "official", name: "Mistral", baseUrl: "https://api.mistral.ai/v1", ...chatDefaults },
+      { group: "domestic", name: "智谱 GLM", baseUrl: "https://open.bigmodel.cn/api/paas/v4", ...chatDefaults },
+      { group: "domestic", name: "Z.ai", baseUrl: "https://api.z.ai/api/paas/v4", ...chatDefaults },
+      { group: "domestic", name: "豆包（火山方舟）", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", ...chatDefaults },
+      { group: "domestic", name: "MiniMax", baseUrl: "https://api.minimaxi.com/v1", ...chatDefaults },
+      { group: "domestic", name: "MiniMax（国际）", baseUrl: "https://api.minimax.io/v1", ...chatDefaults },
+      { group: "domestic", name: "腾讯混元", baseUrl: "https://api.hunyuan.cloud.tencent.com/v1", ...chatDefaults },
+      { group: "domestic", name: "百度千帆", baseUrl: "https://qianfan.baidubce.com/v2", ...chatDefaults },
+      { group: "domestic", name: "阶跃星辰", baseUrl: "https://api.stepfun.com/v1", ...chatDefaults },
+      { group: "domestic", name: "通义千问（国际）", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", ...chatDefaults },
+      { group: "domestic", name: "Kimi（国际）", baseUrl: "https://api.moonshot.ai/v1", ...chatDefaults },
+      { group: "platform", name: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", ...chatDefaults },
+      { group: "platform", name: "ModelScope", baseUrl: "https://api-inference.modelscope.cn/v1", ...chatDefaults },
+      { group: "platform", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", ...chatDefaults },
+      { group: "platform", name: "Together", baseUrl: "https://api.together.xyz/v1", ...chatDefaults },
+      { group: "platform", name: "Fireworks", baseUrl: "https://api.fireworks.ai/inference/v1", ...chatDefaults },
+      { group: "platform", name: "Cerebras", baseUrl: "https://api.cerebras.ai/v1", ...chatDefaults },
+      { group: "local", name: "LM Studio", baseUrl: "http://localhost:1234/v1", ...chatDefaults },
+      { group: "local", name: "vLLM", baseUrl: "http://localhost:8000/v1", ...chatDefaults },
     ],
     promptDir: "/Users/me/Library/Application Support/app.biwrite.desktop/prompts",
     assistantProvider: "",
@@ -299,6 +337,8 @@ const state = {
     translateDelay: 5,
     matchPool: true,
     effectiveConcurrency: 12,
+    usableKeyCount: 6,
+    poolConcurrency: 12,
     latex: { compileOnSave: true },
     // No notice of a newer version in the README's pictures.
     checkUpdates: !PARAMS.has("quiet"),
@@ -442,7 +482,7 @@ function otherLanguage(): number {
   return state.direction === state.home ? state.kept.size : 0;
 }
 
-const PAIR = { path: "/Users/me/papers/gnn-icl/paper_zh.tex", name: "paper_zh.tex", paired: 21, units: 21, dirty: false };
+const PAIR = { path: "/Users/me/papers/gnn-icl/paper_zh.tex", name: "paper_zh.tex", paired: 21, units: 21, unpaired: [], dirty: false };
 
 /** What each PDF was built from, as the backend records it. */
 type Built = { source: "files" | "translation"; direction: "en-zh" | "zh-en" };
@@ -876,7 +916,12 @@ const RELEASES = [
   { tag: "v0.1.0", name: "BiWrite 0.1.0", version: "0.1.0", prerelease: false, date: "2026-10-09", notes: "First release.", relation: "older", asset: { name: "BiWrite_0.1.0_universal.dmg", size: 9_500_000, sha256: null } },
 ];
 
+let mockScan = 0;
+const mockImported = new Set<number>();
+let mockRetry = false;
+let updateProgress: import("../lib/types").UpdateProgress | null = null;
 const handlers: Record<string, (args: Args) => unknown> = {
+  update_progress: () => updateProgress,
   list_releases: async () => {
     await wait(500);
     return { current: "0.1.1", releases: RELEASES };
@@ -884,9 +929,16 @@ const handlers: Record<string, (args: Args) => unknown> = {
   install_release: async (a) => {
     const release = RELEASES.find((r) => r.tag === a.tag)!;
     const total = release.asset.size;
-    for (let i = 1; i <= 10; i++) {
-      await wait(120);
-      void emit("update-progress", { tag: release.tag, received: (total * i) / 10, total });
+    if (updateProgress) throw new Error("An update is already in progress.");
+    try {
+      for (let i = 0; i <= 10; i++) {
+        if (i) await wait(120);
+        updateProgress = { tag: release.tag, received: (total * i) / 10, total };
+        void emit("update-progress", updateProgress);
+      }
+    } finally {
+      updateProgress = null;
+      void emit("update-progress", null);
     }
     return { version: release.version, relaunch: true, quitting: false, file: null };
   },
@@ -913,8 +965,33 @@ const handlers: Record<string, (args: Args) => unknown> = {
   latex_reset_bin: () => handlers.latex_status({}),
   latex_project: () => {
     if (!LATEX) return null;
-    const main = ZH_FILE ? "paper_zh.tex" : "paper.tex";
-    return { folder: "/Users/me/papers/gnn-icl", root: main, current: state.file || main, engine: ZH_FILE ? "xelatex" : "pdflatex", files: [main, APPENDIX_FILE] };
+    return { folder: PROJECT_FOLDER, root: MAIN_FILE, current: state.file || MAIN_FILE, engine: ZH_FILE ? "xelatex" : "pdflatex", files: [MAIN_FILE, APPENDIX_FILE] };
+  },
+  latex_files: (a) => {
+    if (!LATEX) return null;
+    const paperOnly = Boolean(a.paperOnly);
+    const hidden = (a.hidden ?? []) as string[];
+    state.fileRequests.push({ paperOnly, hidden });
+    const files = [MAIN_FILE, APPENDIX_FILE, "figures/figure10.pdf", "figures/figure2.pdf", "figures/layout.png", "refs.bib", "layout.sty"];
+    if (!paperOnly) files.push("_backup_old/copy.tex", "_backup_old/copy.pdf", "notes.md", "plot.py");
+    const visible = files.filter(file => !paperOnly || file === state.file ||
+      (file === APPENDIX_FILE && PARAMS.has("includes")) || !hidden.some(dir => file.startsWith(`${dir}/`)));
+    if (state.file && !visible.includes(state.file)) visible.push(state.file);
+    return { folder: PROJECT_FOLDER, files: visible, truncated: false };
+  },
+  latex_sources: () => {
+    if (!LATEX) return null;
+    state.sourceRequests++;
+    const textOf = (file: string, fallback: string) =>
+      file === (state.file || MAIN_FILE) ? state.text : state.files[file] ?? fallback;
+    return { folder: PROJECT_FOLDER, root: MAIN_FILE, files: [
+      { file: MAIN_FILE, text: textOf(MAIN_FILE, PAPER) },
+      { file: APPENDIX_FILE, text: textOf(APPENDIX_FILE, APPENDIX) },
+    ] };
+  },
+  latex_reveal_file: (a) => {
+    state.revealedFiles.push(String(a.file));
+    return null;
   },
   // Another file of the project: the open one keeps its text for later.
   latex_open: (a) => {
@@ -1060,11 +1137,11 @@ const handlers: Record<string, (args: Args) => unknown> = {
   },
   reload_document: () => state.disk.document ?? state.text,
   adopt_disk: (a) => {
-    if (state.disk.document !== null && state.disk.document !== String(a.text)) return false;
+    if (state.disk.document !== null && state.disk.document !== String(a.text)) return null;
     state.text = String(a.text);
     state.disk.document = null;
     state.ignored.document = null;
-    return true;
+    return "lf";
   },
   reopen_file: () => {
     if (state.disk.document !== null) state.text = state.disk.document;
@@ -1573,6 +1650,38 @@ const handlers: Record<string, (args: Args) => unknown> = {
     return n;
   },
   get_settings: () => state.settings,
+  ccauth_link: () => null,
+  ccauth_cancel: () => { mockScan++; return null; },
+  ccauth_scan: (a) => {
+    const mode = a.export ? "found" : PARAMS.get("ccauth") ?? "found";
+    const rows = [["main", "model-a", "available"], ["lab", "model-a", "available"], ["backup", "model-b", "available"],
+      ["lab", "model-c", "unknown"], ["backup", "model-c", "unavailable"], ["backup", "model-d", "unsupported"]].map(([site, model, status], id) => ({
+      id, site, host: "api.example.com", kind: "chat", model,
+      keyTail: ["k3Qa", "9fTz", "Lm27"][["main", "lab", "backup"].indexOf(site)], imported: mockImported.has(id), reason: "", status: mode === "unsupported" ? "unsupported" : status,
+    }));
+    return { token: String(++mockScan), found: mode !== "none", skipped: 0, rows: ["none", "empty"].includes(mode) ? [] : rows };
+  },
+  ccauth_import: async (a) => {
+    const ids = a.ids as number[];
+    for (const id of ids) {
+      (a.progress as { onmessage?: (event: unknown) => void })?.onmessage?.({ id, status: "testing" });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (Number(a.token) !== mockScan) throw "cancelled";
+    }
+    const results = ids.map((id) => {
+      const status = PARAMS.get("ccauth") === "partial" && id === 1 && !mockRetry ? "rate" : "imported";
+      if (status === "imported" && !mockImported.has(id)) {
+        mockImported.add(id);
+        const [site, model] = [["main", "model-a"], ["lab", "model-a"], ["backup", "model-b"], ["lab", "model-c"], ["backup", "model-c"]][id];
+        const existing = state.settings.providers.find((p) => p.id === `cc-${model}`);
+        if (existing) existing.keyCount++;
+        else state.settings.providers.push({ ...state.settings.providers[1], ...chatDefaults, id: `cc-${model}`, name: `${site} · ${model}`, model, keyCount: 1, keyNames: {}, baseUrl: "https://api.example.com/v1" });
+      }
+      return { id, status };
+    });
+    if (ids.includes(1)) mockRetry = true;
+    return results;
+  },
   set_assistant_provider: (a) => {
     state.settings.assistantProvider = String(a.id);
     return state.settings;
@@ -1697,7 +1806,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
         squeezable: false,
       };
       state.settings.providers.push(added);
-      return state.settings;
+      return [state.settings, added.id];
     }
     const i = state.settings.providers.findIndex((x) => x.id === p.id);
     if (i >= 0) state.settings.providers[i] = { ...state.settings.providers[i], ...p };
@@ -1705,7 +1814,11 @@ const handlers: Record<string, (args: Args) => unknown> = {
       const cur = state.settings.providers[i];
       state.settings.activeLabel = cur.kind === "mock" ? "Mock" : `${cur.name} · ${cur.model}`;
     }
-    return state.settings;
+    return [state.settings, p.id];
+  },
+  set_doc_note: (a) => {
+    state.settings.docNote = String(a.note).trim();
+    return null;
   },
   set_api_key: (a) => {
     const p = state.settings.providers.find((x) => x.id === String(a.id));
@@ -1751,6 +1864,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
     { term: "message passing", translation: "消息传递" },
     { term: "GNN", translation: null },
   ],
+  set_glossary_dirty: () => null,
+  close_glossary: () => null,
+  acknowledge_glossary_close: () => true,
+  answer_glossary_close: () => null,
   save_glossary: (a) => a.entries,
 };
 
@@ -1760,6 +1877,7 @@ export function installMockBackend(): void {
   if (PENDING > 0 && state.direction === state.home) finishPending(60_000);
   const names = ["main", "lab", "backup-1", "backup-2", "team", "spare"];
   POOL.forEach((k, i) => (state.settings.providers[1].keyNames[k.fingerprint] = names[i]));
+  if (PARAMS.has("fresh")) state.settings.providers.splice(1);
   seedRecords();
   mockWindows("main");
   mockIPC(

@@ -22,7 +22,7 @@ use crate::clean::{clean_output, strip_reasoning};
 use crate::config::{ProviderConfig, ProviderKind, WireApi};
 use crate::http::{Core, error_from_response, invalid, send};
 use crate::keys::{Failover, KeyFn, KeyStatus, Lease};
-use crate::observe::{Declared, RequestObserver, RequestRecord, Tap, clip, endpoint_label};
+use crate::observe::{Declared, RequestObserver, RequestRecord, Tap, endpoint_label};
 use crate::prompt::{self, PromptSource};
 use crate::squeeze::SqueezeBoard;
 use crate::{anthropic, openai, responses};
@@ -88,6 +88,7 @@ pub(crate) fn refused(purpose: &str) -> TranslateError {
 }
 
 pub struct HttpProvider {
+    single_attempt: bool,
     core: Core,
     wire: Wire,
     endpoint: String,
@@ -114,10 +115,16 @@ impl HttpProvider {
             ),
         };
         Ok(Self {
+            single_attempt: false,
             core: Core::new(config, keys, prompts, observer)?,
             wire,
             endpoint,
         })
+    }
+
+    pub fn single_attempt(mut self) -> Self {
+        self.single_attempt = true;
+        self
     }
 
     /// Per-key state of the pool, once the keys have been read.
@@ -180,6 +187,7 @@ impl HttpProvider {
             .header(ACCEPT, "text/event-stream")
             .header(CONTENT_TYPE, "application/json");
         match self.wire {
+            Wire::Chat | Wire::Responses if key.is_empty() => request,
             Wire::Chat | Wire::Responses => request.bearer_auth(key),
             Wire::Anthropic => anthropic::headers(request, key, sent),
         }
@@ -190,7 +198,7 @@ impl HttpProvider {
         lease: &Lease<'_>,
         body: &Body,
         purpose: &str,
-        tap: &mut Tap,
+        tap: &mut Tap<'_>,
         on_partial: PartialFn<'_>,
     ) -> Result<Streamed, TranslateError> {
         let key = &lease.key;
@@ -228,6 +236,7 @@ impl HttpProvider {
             let body = self.body(system, user, images, purpose, lease.route);
             let mut tap = Tap::start(
                 &self.core.observer,
+                &lease.key,
                 RequestRecord {
                     purpose: purpose.to_owned(),
                     provider: self.core.config.name.clone(),
@@ -236,8 +245,8 @@ impl HttpProvider {
                     key: Some(lease.key_use()),
                     request: body.declared.clone(),
                     prompt_chars: system.chars().count() + user.chars().count(),
-                    system: crate::http::redact(&clip(system), &lease.key),
-                    user: crate::http::redact(&clip(user), &lease.key),
+                    system: system.to_owned(),
+                    user: user.to_owned(),
                     notes: if images.is_empty() {
                         Vec::new()
                     } else {
@@ -258,6 +267,9 @@ impl HttpProvider {
                 }
                 Err(err) => err,
             };
+            if self.single_attempt {
+                return Err(err);
+            }
             if param_retries < droppable.len()
                 && let Some(param) = self.core.retry_without(&err, droppable, &body.sent)
             {
@@ -463,5 +475,63 @@ impl ChatModel for HttpProvider {
 
     fn max_retries(&self) -> Option<u32> {
         self.core.config.max_retries
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn chat_endpoints_keep_the_entire_base_path() {
+        let expected = [
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "https://api.x.ai/v1/chat/completions",
+            "https://api.mistral.ai/v1/chat/completions",
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+            "https://api.z.ai/api/paas/v4/chat/completions",
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            "https://api.minimaxi.com/v1/chat/completions",
+            "https://api.minimax.io/v1/chat/completions",
+            "https://api.hunyuan.cloud.tencent.com/v1/chat/completions",
+            "https://qianfan.baidubce.com/v2/chat/completions",
+            "https://api.stepfun.com/v1/chat/completions",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
+            "https://api.moonshot.ai/v1/chat/completions",
+            "https://api.siliconflow.cn/v1/chat/completions",
+            "https://api-inference.modelscope.cn/v1/chat/completions",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "https://api.together.xyz/v1/chat/completions",
+            "https://api.fireworks.ai/inference/v1/chat/completions",
+            "https://api.cerebras.ai/v1/chat/completions",
+            "http://localhost:1234/v1/chat/completions",
+            "http://localhost:8000/v1/chat/completions",
+        ];
+        let presets = crate::presets();
+        assert_eq!(presets.len(), 11 + expected.len());
+        for (preset, endpoint) in presets[11..].iter().zip(expected) {
+            assert!(preset.model.is_empty());
+            let config = ProviderConfig {
+                kind: preset.kind,
+                wire_api: preset.wire_api,
+                base_url: preset.base_url.into(),
+                ..Default::default()
+            };
+            let provider = HttpProvider::new(
+                config,
+                Arc::new(|| Ok(vec![])),
+                Arc::new(crate::DefaultPrompts),
+                Arc::new(crate::NoObserver),
+            )
+            .unwrap();
+            assert_eq!(provider.endpoint, endpoint);
+            if preset.group == "local" {
+                let lease = provider.core.keys.acquire().await.unwrap();
+                let request = provider.request(&lease.key, &[]).build().unwrap();
+                assert!(!request.headers().contains_key("authorization"));
+            } else {
+                assert!(provider.core.keys.acquire().await.is_err());
+            }
+        }
     }
 }

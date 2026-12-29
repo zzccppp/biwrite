@@ -258,9 +258,12 @@ pub(crate) async fn write_document_with(
     over: Overwrite,
 ) -> CommandResult<SavedView> {
     // The file as the app knows it, when it is the one written.
-    let known = {
+    let (known, source) = {
         let fs = state.file();
-        (fs.path.as_ref() == Some(&path)).then(|| fs.file.text().to_owned())
+        (
+            (fs.path.as_ref() == Some(&path)).then(|| fs.file.text().to_owned()),
+            fs.path.clone(),
+        )
     };
     // Ours already (a write that reported a failure after landing) is no
     // change made elsewhere either.
@@ -289,18 +292,27 @@ pub(crate) async fn write_document_with(
     }
     // Keep the document note when an untitled draft is saved or renamed;
     // otherwise use the note stored for the new path.
-    if !note.is_empty() && state.doc_note().is_empty() {
-        state.set_doc_note(note)?;
+    let note_save_failed = if !note.is_empty() && state.doc_note().is_empty() {
+        match state.set_doc_note(note) {
+            Ok(()) => false,
+            Err(err) => {
+                log::warn!("could not save the document note: {err}");
+                state.apply_doc_note();
+                true
+            }
+        }
     } else {
         state.apply_doc_note();
-    }
+        false
+    };
     log::info!("saved {}", display_name(Some(&path)));
     // The figures it includes that wait for this save go next to the
     // document's other figures.
     let (figures, figures_kept) = match crate::latex_commands::project(state) {
         Ok(p) if state.engine.mode() == Mode::Latex => {
             let saved = state.file().file.text().to_owned();
-            state.figures.save(&p.dir, &saved)
+            state.figures.saved_as(source.as_deref(), &path, &saved);
+            state.figures.save(Some(&path), &p.dir, &saved)
         }
         _ => (Vec::new(), Vec::new()),
     };
@@ -311,6 +323,7 @@ pub(crate) async fn write_document_with(
         Some(dest) => pairing::save_mirror_as(state, dest).await?,
         None => pairing::save_mirror_with(state, over.mirror).await?,
     };
+    let mirror = pairing::with_pair(state, mirror);
     Ok(SavedView {
         name: display_name(Some(&path)),
         suggested_mode: Mode::from_path(&path),
@@ -320,6 +333,7 @@ pub(crate) async fn write_document_with(
         figures,
         figures_kept,
         not_in_root: None,
+        note_save_failed,
     })
 }
 
@@ -476,9 +490,9 @@ pub async fn set_mode(
     text: String,
     document: u64,
 ) -> CommandResult<Option<Snapshot>> {
-    if state.file().pair.is_some() && mode != state.engine.mode() {
+    if translations_are_own(&state) && mode != state.engine.mode() {
         return Err(CommandError::Settings(
-            "A document paired with its translation keeps its mode.".into(),
+            "The current editing language or pairing locks the document mode.".into(),
         ));
     }
     Ok(state.engine.set_mode_in(document, mode, text).ok())

@@ -89,11 +89,7 @@ pub fn from_csv(bytes: &[u8]) -> Result<Vec<GlossaryEntry>, GlossaryError> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| GlossaryError::NotUtf8)?;
     let mut rows = csv::parse(text)?.into_iter().peekable();
-    if rows
-        .peek()
-        .and_then(|r| r.first())
-        .is_some_and(|c| c.trim().eq_ignore_ascii_case("term"))
-    {
+    if rows.peek().is_some_and(|r| is_header(r)) {
         rows.next();
     }
     let entries = rows
@@ -109,6 +105,19 @@ pub fn from_csv(bytes: &[u8]) -> Result<Vec<GlossaryEntry>, GlossaryError> {
     let entries = normalized(entries);
     check_size(&entries)?;
     Ok(entries)
+}
+
+/// `term`, alone or with a name for its translations: `term,术语` is an
+/// entry.
+fn is_header(row: &[String]) -> bool {
+    const TRANSLATION: [&str; 5] = ["translation", "chinese", "中文", "译文", "译名"];
+    row.first()
+        .is_some_and(|cell| cell.trim().eq_ignore_ascii_case("term"))
+        && row.get(1).is_none_or(|cell| {
+            TRANSLATION
+                .iter()
+                .any(|name| cell.trim().eq_ignore_ascii_case(name))
+        })
 }
 
 /// Write entries as CSV with a header and a BOM (so Excel reads it as
@@ -202,7 +211,17 @@ impl Glossary {
         if self.entries.is_empty() {
             return Vec::new();
         }
-        let hay = normalize(source).to_lowercase();
+        let mut hay = normalize(source).to_lowercase();
+        let mut offset = 0;
+        while let Some(pos) = hay[offset..].find(crate::protect::OPEN) {
+            let start = offset + pos;
+            if let Some((len, _)) = crate::protect::placeholder_at(&hay[start..]) {
+                hay.replace_range(start..start + len, "\0");
+                offset = start + 1;
+            } else {
+                offset = start + crate::protect::OPEN.len_utf8();
+            }
+        }
         let mut found: Vec<(usize, GlossaryEntry)> = self
             .candidates(&hay, direction)
             .into_iter()

@@ -33,7 +33,14 @@ pub struct Bundle {
 /// lists it, and the files outside it named by the last build's records
 /// (`.fls`, `.fdb_latexmk`) or by the root itself (`\bibliography`,
 /// `\addbibresource`, `\input`, `\include`, `\includegraphics`).
-pub fn bundle(roots: &[&Path]) -> Result<Bundle, TemplateError> {
+/// `edited` is a file of theirs with its text as it is about to be saved,
+/// which names files its version on disk may not.
+pub fn bundle(roots: &[&Path], edited: Option<(&Path, &str)>) -> Result<Bundle, TemplateError> {
+    let edited = edited.map(|(path, text)| (normalize(path), text));
+    let read = |path: &Path| match &edited {
+        Some((file, text)) if *file == normalize(path) => (*text).to_owned(),
+        _ => fs::read_to_string(path).unwrap_or_default(),
+    };
     let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
     let mut left_out: BTreeSet<PathBuf> = BTreeSet::new();
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -51,7 +58,7 @@ pub fn bundle(roots: &[&Path]) -> Result<Bundle, TemplateError> {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let text = fs::read_to_string(&root).unwrap_or_default();
+        let text = read(&root);
         let mut named = recorded(&dir, &stem);
         named.extend(referenced(&text));
         // What the parts name too (a figure of a section kept elsewhere).
@@ -59,7 +66,7 @@ pub fn bundle(roots: &[&Path]) -> Result<Bundle, TemplateError> {
             .iter()
             .filter(|f| **f != root)
         {
-            named.extend(referenced(&fs::read_to_string(part).unwrap_or_default()));
+            named.extend(referenced(&read(part)));
         }
         for name in named {
             let Some(path) = candidates(&dir, &name).into_iter().find(|p| p.is_file()) else {
@@ -339,7 +346,7 @@ mod tests {
     #[test]
     fn a_paper_takes_its_folder_and_the_files_it_reads_outside() {
         let dir = paper();
-        let b = bundle(&[&dir.join("en/paper.tex")]).unwrap();
+        let b = bundle(&[&dir.join("en/paper.tex")], None).unwrap();
         assert_eq!(b.base, normalize(&dir));
         let files: Vec<String> = b.files.iter().map(|f| f.display().to_string()).collect();
         assert_eq!(
@@ -371,7 +378,7 @@ mod tests {
             ("main.pdf", "pdf"),
             (".biwrite/zh/main.tex", "mirror build"),
         ]);
-        let b = bundle(&[&dir.join("main.tex")]).unwrap();
+        let b = bundle(&[&dir.join("main.tex")], None).unwrap();
         assert_eq!(b.base, normalize(&dir));
         let files: Vec<String> = b.files.iter().map(|f| f.display().to_string()).collect();
         assert_eq!(files, ["main.tex", "refs.bib", "sections/intro.tex"]);
@@ -381,7 +388,11 @@ mod tests {
     #[test]
     fn a_pair_takes_both_folders() {
         let dir = paper();
-        let b = bundle(&[&dir.join("en/paper.tex"), &dir.join("zh/paper_zh.tex")]).unwrap();
+        let b = bundle(
+            &[&dir.join("en/paper.tex"), &dir.join("zh/paper_zh.tex")],
+            None,
+        )
+        .unwrap();
         assert!(b.files.contains(&PathBuf::from("zh/paper_zh.tex")));
         assert!(b.files.contains(&PathBuf::from("en/paper.tex")));
         fs::remove_dir_all(dir).unwrap();
@@ -396,7 +407,7 @@ mod tests {
             ),
             ("refs.bib", "@article{x}"),
         ]);
-        let b = bundle(&[&dir.join("a/b/c/d/main.tex")]).unwrap();
+        let b = bundle(&[&dir.join("a/b/c/d/main.tex")], None).unwrap();
         assert_eq!(b.base, normalize(&dir.join("a/b/c/d")));
         assert_eq!(b.files, [PathBuf::from("main.tex")]);
         assert_eq!(b.left_out, [normalize(&dir.join("refs.bib"))]);
@@ -406,7 +417,7 @@ mod tests {
     #[test]
     fn copies_go_into_an_empty_folder_and_replace_nothing() {
         let dir = paper();
-        let b = bundle(&[&dir.join("en/paper.tex")]).unwrap();
+        let b = bundle(&[&dir.join("en/paper.tex")], None).unwrap();
         let dest = dir.join("copy");
         let n = copy_bundle(&b, &dest, &[PathBuf::from("en/paper.tex")]).unwrap();
         assert_eq!(n, b.files.len() - 1);
@@ -433,7 +444,7 @@ mod tests {
     #[test]
     fn a_failed_copy_takes_its_files_away_again() {
         let dir = paper();
-        let mut b = bundle(&[&dir.join("en/paper.tex")]).unwrap();
+        let mut b = bundle(&[&dir.join("en/paper.tex")], None).unwrap();
         b.files.push(PathBuf::from("missing.tex"));
         let dest = dir.join("copy");
         assert!(copy_bundle(&b, &dest, &[]).is_err());

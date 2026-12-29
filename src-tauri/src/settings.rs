@@ -55,6 +55,22 @@ pub struct ProviderEntry {
 }
 
 impl ProviderEntry {
+    fn usable_key_count(&self) -> usize {
+        self.key_count.saturating_sub(self.key_ignored.len())
+    }
+
+    fn pool_concurrency(&self) -> Option<usize> {
+        let usable = self.usable_key_count();
+        self.config
+            .key_concurrency
+            .filter(|_| usable > 0)
+            .map(|per_key| {
+                usable
+                    .saturating_mul(per_key as usize)
+                    .clamp(1, MAX_CONCURRENCY)
+            })
+    }
+
     /// `keys` without those the author set aside.
     pub fn usable(&self, keys: Vec<String>) -> Vec<String> {
         if self.key_ignored.is_empty() {
@@ -358,14 +374,10 @@ impl AppSettings {
     /// (keys × per-key limit) when it has a limit and `match_pool` is on,
     /// else the `concurrency` setting.
     pub fn effective_concurrency(&self) -> usize {
-        let active = self.active();
-        let usable = active.key_count.saturating_sub(active.key_ignored.len());
-        match (self.match_pool, active.config.key_concurrency) {
-            (true, Some(per_key)) if usable > 0 => {
-                (usable * per_key as usize).clamp(1, MAX_CONCURRENCY)
-            }
-            _ => self.concurrency,
+        if self.match_pool {
+            return self.active().pool_concurrency().unwrap_or(self.concurrency);
         }
+        self.concurrency
     }
 
     /// Record how many keys provider `id` now has, and in how many
@@ -559,6 +571,8 @@ pub struct SettingsView {
     pub match_pool: bool,
     /// Parallel requests in effect (see `AppSettings::effective_concurrency`).
     pub effective_concurrency: usize,
+    pub usable_key_count: usize,
+    pub pool_concurrency: Option<usize>,
     pub latex: LatexSettings,
     pub check_updates: bool,
     pub close_to_tray: bool,
@@ -588,7 +602,7 @@ pub fn view(settings: &AppSettings, doc_note: String, paths: &Paths) -> Settings
                 key_count: p.key_count,
                 key_names: p.key_names.clone(),
                 builtin: p.config.id == MOCK_ID,
-                needs_key: p.config.kind.needs_key(),
+                needs_key: p.config.kind.needs_key() && !p.config.allows_anonymous(),
                 squeezable: p.squeezable(),
             })
             .collect(),
@@ -607,6 +621,8 @@ pub fn view(settings: &AppSettings, doc_note: String, paths: &Paths) -> Settings
         translate_delay: settings.translate_delay,
         match_pool: settings.match_pool,
         effective_concurrency: settings.effective_concurrency(),
+        usable_key_count: active.usable_key_count(),
+        pool_concurrency: active.pool_concurrency(),
         latex: settings.latex.clone(),
         check_updates: settings.check_updates,
         close_to_tray: settings.close_to_tray,

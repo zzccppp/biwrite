@@ -111,6 +111,48 @@ fn ask_and_figure_use_their_own_files() {
 }
 
 #[test]
+fn damaged_placeholders() {
+    let mut p = Protector::new(Mode::Latex);
+    p.mask("Use $x$.");
+    let edit = |r: &str, t: &str| {
+        parse_for(
+            Action::Edit,
+            &format!("<revision>{r}</revision><translation>{t}</translation>"),
+            &p,
+            "Use $x$.",
+        )
+    };
+    let a = edit("Use ⟦0⟦.", "用⟦0⟧。").unwrap();
+    assert_eq!(a.revision.as_deref(), Some("Use $x$."));
+    assert!(a.translation_matches);
+    assert!(edit("Use ⟦x⟧.", "用⟦x⟧。").is_err());
+    assert!(!edit("Use ⟦0⟧.", "用⟦0⟧⟧。").unwrap().translation_matches);
+    assert_eq!(p.restore_partial("Use ⟦0⟦"), "Use $x$");
+    assert_eq!(p.restore_partial("Use ⟦0"), "Use ");
+    assert_eq!(p.restore("⟦0⟦").unwrap(), "$x$");
+    assert!(p.restore("⟦0⟦⟦0⟧").is_err());
+    assert!(p.restore("$x$").is_err());
+}
+
+#[test]
+fn lenient_restore_counts_complete_protected_text() {
+    let mut p = Protector::new(Mode::Latex);
+    p.mask(r"Use $x$ and \cite{ref}.");
+    let (text, report) = p.restore_lenient(r"Use $x$ and \cite{ref}.").unwrap();
+    assert_eq!(text, r"Use $x$ and \cite{ref}.");
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert!(report.added.is_empty());
+    let (_, report) = p
+        .restore_lenient(r"⟦0⟧, $x$, and $y+x$ with \cite{ref}.")
+        .unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(report.added, ["$x$"]);
+    let (_, report) = p.restore_lenient(r"Use $$x$$ and \cite{ref}.").unwrap();
+    assert_eq!(report.missing, ["$x$"]);
+    assert!(p.restore(r"Use $x$ and \cite{ref}.").is_err());
+}
+
+#[test]
 fn polish_answers_are_restored() {
     let mut protector = Protector::new(Mode::Latex);
     protector.mask(LATEX);
@@ -289,6 +331,24 @@ fn sentences_skip_abbreviations_and_math() {
     let pos = zh.find("第二").unwrap();
     let r = sentence_at(zh, Mode::Plain, pos).unwrap();
     assert_eq!(&zh[r], "第二句很短！");
+}
+
+/// The window splits the translation the same way (`sentences.test.ts`).
+#[test]
+fn no_sentence_ends_inside_code_but_in_texttt() {
+    let split = |text: &str, mode| {
+        let (_, sentences) = sentences_at(text, mode, 0).unwrap();
+        let found: Vec<String> = sentences.into_iter().map(|r| text[r].to_owned()).collect();
+        found
+    };
+    assert_eq!(
+        split("See `a. b` here. Next sentence.", Mode::Markdown),
+        ["See `a. b` here.", "Next sentence."]
+    );
+    assert_eq!(
+        split("We set \\texttt{a. b} now.", Mode::Latex),
+        ["We set \\texttt{a.", "b} now."]
+    );
 }
 
 #[test]

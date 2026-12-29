@@ -10,9 +10,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime, Window, Wry};
 
-use crate::files;
 use crate::state::AppState;
 use crate::windows;
+use crate::{files, glossary_commands};
 
 /// 36 × 36 RGBA, black on transparent: a template image, which macOS
 /// colours to suit the menu bar (drawn from `icons/tray-template.svg`).
@@ -133,15 +133,30 @@ pub fn hide_window<R: Runtime>(window: &Window<R>) {
 /// Quit, asking first (with their windows shown) about unsaved changes.
 /// Only the documents asked about are discarded: one changed while the
 /// question is open is asked about again.
-pub fn quit_app(app: &AppHandle) {
+pub fn quit_app<R: Runtime>(app: &AppHandle<R>) {
     let state = Arc::clone(app.state::<Arc<AppState>>().inner());
-    let asked: Vec<_> = state
-        .documents()
+    let documents = state.documents();
+    if documents
+        .iter()
+        .any(|doc| glossary_commands::focus_pending(app, doc, true))
+    {
+        return;
+    }
+    let asked: Vec<_> = documents
         .into_iter()
         .filter(|d| d.needs_close_confirmation())
         .collect();
     if asked.is_empty() {
         app.exit(0);
+        return;
+    }
+    // The native document dialog cannot save a panel's draft. Ask each
+    // panel first, checking all windows again after every answer.
+    if let Some(doc) = asked
+        .iter()
+        .find(|d| d.glossary_draft().needs_confirmation())
+    {
+        glossary_commands::ask_to_close(app, doc, true);
         return;
     }
     let shown: Vec<_> = asked
@@ -154,7 +169,8 @@ pub fn quit_app(app: &AppHandle) {
     let parent = shown.first().map(|w| w.as_ref().window());
     let names: Vec<String> = asked.iter().map(|d| d.file().display_name()).collect();
     let handle = app.clone();
-    files::ask_discard(app, parent.as_ref(), &names, move |discard| {
+    let unsaved = files::Unsaved::Documents(&names);
+    files::ask_discard(app, parent.as_ref(), unsaved, move |discard| {
         if discard {
             for doc in &asked {
                 doc.confirm_discard_on_close();

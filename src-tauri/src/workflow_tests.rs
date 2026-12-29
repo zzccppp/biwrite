@@ -2040,6 +2040,30 @@ async fn a_document_of_one_file_has_no_whole_paper_of_its_own() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Only `\\includeonly` itself goes from a line with other commands.
+#[tokio::test]
+async fn one_file_keeps_the_commands_beside_includeonly() {
+    let dir = sectioned("flat-inline");
+    let first = r"\documentclass{article}\includeonly{sections/method}\usepackage{graphicx}";
+    let paper = format!(
+        "{first}\r\n\\begin{{document}}\r\n\\include{{sections/method}}\r\n\\end{{document}}\r\n"
+    );
+    let path = dir.join("main.tex");
+    std::fs::write(&path, &paper).unwrap();
+    let app = tauri::test::mock_app();
+    let (state, _, _) = workflow_state(&dir);
+    app.manage(state);
+    let state = app.state::<Doc>().inner().clone();
+    open_path(&state, path).await.unwrap();
+    let flat = crate::latex_commands::flat_paper(&state, &paper, None).unwrap();
+    assert_eq!(
+        flat.lines().next(),
+        Some(r"\documentclass{article}\usepackage{graphicx}")
+    );
+    assert!(flat.contains("our method assigns"), "{flat}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn the_paper_as_one_file_has_every_section_in_place() {
     let dir = sectioned("flat");
@@ -2277,7 +2301,9 @@ async fn workflow_a_real_paper_of_sections_works_from_its_sections() {
     eprintln!("one file: built in {} ms", built.duration_ms);
 
     // Saved as a project from the method, it builds in the new folder.
-    let bundle = crate::project_copy::paper_bundle(&state).await.unwrap();
+    let bundle = crate::project_copy::paper_bundle(&state, &edited)
+        .await
+        .unwrap();
     let dest = dir.join("saved-project");
     let _lock = state.save_lock.lock().await;
     crate::project_copy::save_into(&state, edited.clone(), &bundle, dest.clone())

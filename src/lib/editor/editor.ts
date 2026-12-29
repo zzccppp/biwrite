@@ -96,7 +96,13 @@ export class SourceEditor {
         bracketMatching(),
         EditorView.lineWrapping,
         EditorState.allowMultipleSelections.of(true),
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+        // ⇧⌘L opens the request log, with text selected as well.
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap.filter((binding) => binding.key !== "Mod-Shift-l"),
+          indentWithTab,
+        ]),
         placeholder(zh ? "用中文写作，右侧实时显示英文…" : "Write in English…"),
         this.language.of(languageFor(mode)),
         this.editable.of(EditorView.editable.of(true)),

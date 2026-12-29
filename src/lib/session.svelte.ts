@@ -58,6 +58,15 @@ export class Session {
     return c;
   });
 
+  /** Every translation the paired file takes is there. */
+  mirrorReady = $derived.by(() => {
+    const aside = new Set(this.pair?.unpaired);
+    return this.layout.every((seg) => {
+      const status = this.states.get(seg.id)?.status;
+      return status === "translated" || status === "skipped" || aside.has(seg.id);
+    });
+  });
+
   load(view: SessionView): void {
     this.path = view.path;
     this.name = view.name;

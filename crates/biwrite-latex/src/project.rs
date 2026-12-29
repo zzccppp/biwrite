@@ -5,6 +5,7 @@
 //! `\begin{document}`; otherwise a `% !TEX root = main.tex` comment names
 //! it, or a main file in the same folder that `\input`s or `\include`s it.
 
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -271,6 +272,154 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+const FILE_LIMIT: usize = 8_000;
+const FOLDER_DEPTH: usize = 8;
+
+/// Match whole words and optional numeric suffixes, including "old2".
+fn backup_name(name: &str, directory: bool) -> bool {
+    if directory && name.starts_with(['_', '~']) {
+        return true;
+    }
+    name.split(['-', '_', '.', ' ']).any(|word| {
+        let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        let word = word.to_ascii_lowercase();
+        matches!(word.as_str(), "backup" | "bak" | "old")
+            || directory
+                && matches!(
+                    word.as_str(),
+                    "backups"
+                        | "archive"
+                        | "archived"
+                        | "archives"
+                        | "deprecated"
+                        | "obsolete"
+                        | "draft"
+                        | "drafts"
+                        | "tmp"
+                        | "temp"
+                        | "trash"
+                        | "unused"
+                        | "history"
+                )
+    })
+}
+
+fn paper_file(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "tex"
+            | "bib"
+            | "sty"
+            | "cls"
+            | "bst"
+            | "bbx"
+            | "cbx"
+            | "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "eps"
+            | "svg"
+    ) && !backup_name(name, false)
+}
+
+/// Relative paths for the sidebar. Reserve space for the verified open file,
+/// root and included sources first. This keeps those files visible without
+/// descending into otherwise excluded directories.
+pub fn source_files(
+    dir: &Path,
+    main: &Path,
+    required: &[PathBuf],
+    paper_only: bool,
+    hidden: &HashSet<PathBuf>,
+) -> (Vec<PathBuf>, bool) {
+    use crate::templates::{SKIP_DIRS, SKIP_EXTENSIONS};
+
+    let output = main.with_extension("pdf");
+    let mut files = Vec::new();
+    let mut reserved = HashSet::new();
+    for file in required {
+        if reserved.insert(file.as_path()) {
+            if files.len() == FILE_LIMIT {
+                return (files, true);
+            }
+            files.push(file.clone());
+        }
+    }
+    let mut truncated = false;
+    let mut queue = VecDeque::from([(PathBuf::new(), 0)]);
+    while let Some((rel, depth)) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(dir.join(&rel)) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        let mut compiled = HashSet::new();
+        if paper_only && depth == 0 {
+            for entry in &entries {
+                let path = PathBuf::from(entry.file_name());
+                if path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("tex"))
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    compiled.insert(path.with_extension("pdf"));
+                }
+            }
+        }
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = rel.join(name);
+            if kind.is_dir() {
+                if SKIP_DIRS.contains(&name)
+                    || paper_only && (hidden.contains(&path) || backup_name(name, true))
+                {
+                    continue;
+                }
+                if depth == FOLDER_DEPTH {
+                    truncated = true;
+                } else {
+                    queue.push_back((path, depth + 1));
+                }
+                continue;
+            }
+            if !kind.is_file()
+                || reserved.contains(path.as_path())
+                || paper_only && !paper_file(name)
+            {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if SKIP_EXTENSIONS
+                .iter()
+                .any(|&ext| lower.strip_suffix(ext).is_some_and(|s| s.ends_with('.')))
+                || lower.ends_with("-blx.bib")
+                || depth == 0 && lower.ends_with(".pdf") && {
+                    let pdf = path.with_extension("pdf");
+                    pdf == output || compiled.contains(&pdf)
+                }
+            {
+                continue;
+            }
+            if files.len() == FILE_LIMIT {
+                return (files, true);
+            }
+            files.push(path);
+        }
+    }
+    (files, truncated)
+}
+
 /// The main file of a folder: a compilable `.tex` directly in it, by
 /// preference `main.tex`, `paper.tex`, `<folder>.tex`, then the largest.
 pub fn find_main(dir: &Path) -> Option<PathBuf> {
@@ -515,6 +664,219 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sections")).unwrap();
         dir
+    }
+
+    #[test]
+    fn paper_only_matches_backup_words_and_file_types() {
+        for name in [
+            "_notes",
+            "~extra",
+            "paper-backup",
+            "Backups",
+            "BAK",
+            "OLD2",
+            "x.archive",
+            "archived",
+            "archives",
+            "deprecated",
+            "obsolete",
+            "v_draft",
+            "drafts",
+            "tmp",
+            "a temp",
+            "trash",
+            "unused",
+            "history123",
+        ] {
+            assert!(backup_name(name, true), "{name}");
+        }
+        for name in [
+            "threshold",
+            "template",
+            "bold",
+            "tempest",
+            "v1",
+            "oldest",
+            "notes",
+        ] {
+            assert!(!backup_name(name, true), "{name}");
+        }
+        for name in [
+            "chapter-Backup.tex",
+            "old123.tex",
+            "a.BAK.tex",
+            "notes.md",
+            "code.py",
+            "file",
+        ] {
+            assert!(!paper_file(name), "{name}");
+        }
+        for name in [
+            "draft.tex",
+            "_chapter.tex",
+            "temp.tex",
+            "archived.tex",
+            "threshold.tex",
+            "template.tex",
+        ] {
+            assert!(paper_file(name), "{name}");
+        }
+        for ext in [
+            "tex", "bib", "sty", "cls", "bst", "bbx", "cbx", "PDF", "png", "jpg", "jpeg", "eps",
+            "svg",
+        ] {
+            assert!(paper_file(&format!("file.{ext}")));
+        }
+    }
+
+    #[test]
+    fn sidebar_skips_build_output_and_only_top_level_compiled_pdfs() {
+        let dir = temp("source");
+        for name in [
+            "main.tex",
+            "main.pdf",
+            "other.TEX",
+            "other.PDF",
+            "fig.pdf",
+            "sections/main.tex",
+            "sections/main.pdf",
+            "notes.md",
+            ".hidden.tex",
+            ".cache/data.tex",
+            "build/main.tex",
+            "__MACOSX/part.tex",
+            "main.run.xml",
+            "main.aux",
+            "main.synctex.gz",
+            "main-blx.bib",
+        ] {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let list = |paper_only| {
+            let (files, truncated) = source_files(
+                &dir,
+                Path::new("main.tex"),
+                &[],
+                paper_only,
+                &HashSet::new(),
+            );
+            assert!(!truncated);
+            files
+        };
+        let mut expected = vec![
+            "fig.pdf",
+            "main.tex",
+            "other.TEX",
+            "sections/main.pdf",
+            "sections/main.tex",
+        ];
+        assert_eq!(
+            list(true),
+            expected.iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+        expected.insert(2, "notes.md");
+        expected.insert(3, "other.PDF");
+        assert_eq!(
+            list(false),
+            expected.iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sidebar_keeps_required_files_in_hidden_directories() {
+        let dir = temp("required");
+        let main = Path::new("old.tex");
+        let required = [
+            "_backup/open.tex",
+            "old.tex",
+            "drafts/old2.tex",
+            "sections/a.tex",
+        ]
+        .map(PathBuf::from);
+        for path in &required {
+            fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            fs::write(dir.join(path), "").unwrap();
+        }
+        for name in [
+            "_backup/other.tex",
+            "drafts/extra.tex",
+            "sections/b.tex",
+            "old2.tex",
+        ] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let hidden = HashSet::from([PathBuf::from("sections"), PathBuf::from("_backup")]);
+        let (files, truncated) = source_files(&dir, main, &required, true, &hidden);
+        assert_eq!(files, required);
+        assert!(!truncated);
+        let (files, _) = source_files(&dir, main, &required, false, &hidden);
+        assert_eq!(files.len(), 8);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sidebar_traverses_by_level_up_to_eight_directories() {
+        let dir = temp("depth");
+        let mut rel = PathBuf::new();
+        for _ in 0..9 {
+            rel.push("level");
+            fs::create_dir(dir.join(&rel)).unwrap();
+            fs::write(dir.join(&rel).join("part.tex"), "").unwrap();
+        }
+        fs::write(dir.join("sections/end.tex"), "").unwrap();
+        fs::write(dir.join("main.tex"), "").unwrap();
+        let (files, truncated) =
+            source_files(&dir, Path::new("main.tex"), &[], false, &HashSet::new());
+        assert!(truncated);
+        assert_eq!(files.len(), 10);
+        assert_eq!(files[0], Path::new("main.tex"));
+        assert_eq!(files[2], Path::new("sections/end.tex"));
+        assert_eq!(
+            files.last().unwrap(),
+            &rel.parent().unwrap().join("part.tex")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidebar_ignores_directory_symlinks() {
+        let dir = temp("links");
+        fs::write(dir.join("sections/entry.tex"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("sections"), dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sections/loop")).unwrap();
+        let (files, truncated) =
+            source_files(&dir, Path::new("main.tex"), &[], false, &HashSet::new());
+        assert!(!truncated);
+        assert_eq!(files, [PathBuf::from("sections/entry.tex")]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sidebar_limits_only_listed_files_and_preserves_shallow_files() {
+        let dir = temp("limit");
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        let main = Path::new("main.tex");
+        fs::write(dir.join(main), "").unwrap();
+        fs::write(dir.join("sections/body.tex"), "").unwrap();
+        fs::write(dir.join("extra.py"), "").unwrap();
+        for i in 0..FILE_LIMIT - 2 {
+            fs::write(dir.join(format!("a/b/{i}.tex")), "").unwrap();
+        }
+        let hidden = HashSet::new();
+        let (files, truncated) = source_files(&dir, main, &[], true, &hidden);
+        assert_eq!(files.len(), 8_000);
+        assert!(!truncated);
+        fs::write(dir.join("a/b/extra.tex"), "").unwrap();
+        let (files, truncated) = source_files(&dir, main, &[], true, &hidden);
+        assert_eq!(files.len(), 8_000);
+        assert!(truncated);
+        assert_eq!(files[0], main);
+        assert_eq!(files[1], Path::new("sections/body.tex"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

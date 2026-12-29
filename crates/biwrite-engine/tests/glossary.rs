@@ -168,3 +168,20 @@ async fn chinese_drafting_keeps_the_users_english() {
     let req = h.translator.requests().pop().unwrap();
     assert_eq!(req.glossary, vec![entry("gnorts", Some("strong"))]);
 }
+
+/// The numbers standing for protected text are no words of the paragraph.
+#[tokio::test(start_paused = true)]
+async fn numbers_of_placeholders_match_no_term() {
+    let h = harness(EngineSettings::default());
+    h.engine
+        .load("We evaluate $x$.\n\nOnly 0 is left.".into(), Mode::Markdown);
+    settle(&h.engine).await;
+    assert_eq!(h.translator.calls(), 2);
+    h.engine.set_glossary(vec![entry("0", Some("零"))]);
+    settle(&h.engine).await;
+    assert_eq!(
+        h.translator.calls(),
+        3,
+        "only the paragraph with the number"
+    );
+}

@@ -180,6 +180,7 @@ impl PoolState {
 type Loaded = Option<(u64, Result<Arc<[String]>, TranslateError>)>;
 
 pub(crate) struct KeyPool {
+    pub(crate) allow_anonymous: bool,
     /// Provider name, for messages.
     name: String,
     /// Where the keys come from; [`reload`](Self::reload) may replace it.
@@ -317,6 +318,7 @@ impl KeyPool {
     pub fn new(name: &str, fetch: KeyFn, limit: Option<u32>) -> Self {
         Self {
             name: name.to_owned(),
+            allow_anonymous: false,
             fetch: Mutex::new(fetch),
             limit: limit.filter(|&n| n > 0),
             epoch: AtomicU64::new(0),
@@ -372,6 +374,9 @@ impl KeyPool {
                     if !keys.iter().any(|k| k == key) {
                         keys.push(key.to_owned());
                     }
+                }
+                if self.allow_anonymous && keys.is_empty() {
+                    keys.push(String::new());
                 }
                 if keys.is_empty() {
                     Err(TranslateError::Config(format!(

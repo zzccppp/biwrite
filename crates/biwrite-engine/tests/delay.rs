@@ -166,3 +166,26 @@ async fn a_new_mode_is_translated_at_once() {
     assert!(h.translator.calls() > calls, "no request went out");
     settle(&h.engine).await;
 }
+
+/// A paragraph edited while it waits in the queue waits out the delay like
+/// any other, though a request slot comes free before then.
+#[tokio::test(start_paused = true)]
+async fn an_edited_paragraph_leaves_the_queue_until_it_is_quiet() {
+    let h = harness(EngineSettings {
+        edit_delay: DELAY,
+        concurrency: 1,
+        batch_size: 1,
+        ..EngineSettings::default()
+    });
+    let paras = paragraphs(2);
+    h.engine.load(join(&paras), Mode::Plain);
+    assert_eq!(h.translator.calls(), 0, "the first is about to go");
+    h.engine.update(edit(&paras, 1, "More."));
+    tokio::time::sleep(DELAY - Duration::from_secs(1)).await;
+    assert_eq!(h.translator.calls(), 1, "sent before it was quiet");
+    assert_eq!(status_of_paragraph(&h, 1), SegmentStatus::Queued);
+    settle(&h.engine).await;
+    assert_eq!(h.translator.calls(), 2);
+    let last = h.translator.requests().pop().unwrap();
+    assert!(last.source.ends_with("More."), "{}", last.source);
+}

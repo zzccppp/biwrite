@@ -212,6 +212,15 @@ impl ProviderConfig {
         Ok(self)
     }
 
+    /// Only the local presets accept an empty pool.
+    pub fn allows_anonymous(&self) -> bool {
+        self.kind == ProviderKind::OpenaiCompatible
+            && is_loopback_url(&self.base_url)
+            && presets()
+                .iter()
+                .any(|p| p.group == "local" && p.base_url == self.base_url.trim_end_matches('/'))
+    }
+
     /// Identity used in cache keys: same model name on another host is a
     /// different provider.
     pub fn cache_identity(&self) -> String {
@@ -249,6 +258,7 @@ pub fn is_loopback_url(base_url: &str) -> bool {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preset {
+    pub group: &'static str,
     pub name: &'static str,
     pub kind: ProviderKind,
     pub wire_api: WireApi,
@@ -264,6 +274,7 @@ pub struct Preset {
 impl Preset {
     const fn new(name: &'static str, kind: ProviderKind, base_url: &'static str) -> Self {
         Self {
+            group: "official",
             name,
             kind,
             wire_api: WireApi::Chat,
@@ -274,6 +285,11 @@ impl Preset {
             key_concurrency: None,
             max_retries: None,
         }
+    }
+
+    const fn group(mut self, group: &'static str) -> Self {
+        self.group = group;
+        self
     }
 
     const fn model(mut self, model: &'static str) -> Self {
@@ -287,6 +303,7 @@ impl Preset {
 /// Each key carries two requests at a time and the upstream rate-limits
 /// often, so requests spread over the pool and retry more.
 pub const ANYROUTER: Preset = Preset {
+    group: "platform",
     name: "AnyRouter (GPT-6 Astra)",
     kind: ProviderKind::OpenaiCompatible,
     wire_api: WireApi::Responses,
@@ -341,20 +358,70 @@ pub fn presets() -> Vec<Preset> {
             ..Preset::new("OpenAI (Responses)", openai, "https://api.openai.com/v1")
         },
         Preset::new("OpenAI", openai, "https://api.openai.com/v1"),
-        Preset::new("DeepSeek", openai, "https://api.deepseek.com/v1").model("deepseek-chat"),
+        Preset::new("DeepSeek", openai, "https://api.deepseek.com/v1")
+            .group("domestic")
+            .model("deepseek-chat"),
         Preset::new(
             "Qwen (DashScope)",
             openai,
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
         )
+        .group("domestic")
         .model("qwen-plus"),
-        Preset::new("Kimi (Moonshot)", openai, "https://api.moonshot.cn/v1"),
-        Preset::new("OpenRouter", openai, "https://openrouter.ai/api/v1"),
+        Preset::new("Kimi (Moonshot)", openai, "https://api.moonshot.cn/v1").group("domestic"),
+        Preset::new("OpenRouter", openai, "https://openrouter.ai/api/v1").group("platform"),
         Preset::new(
             "Local (OpenAI-compatible)",
             openai,
             "http://localhost:11434/v1",
-        ),
+        )
+        .group("local"),
+        Preset::new(
+            "Google Gemini",
+            openai,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+        .group("official"),
+        Preset::new("xAI", openai, "https://api.x.ai/v1").group("official"),
+        Preset::new("Mistral", openai, "https://api.mistral.ai/v1").group("official"),
+        Preset::new("智谱 GLM", openai, "https://open.bigmodel.cn/api/paas/v4").group("domestic"),
+        Preset::new("Z.ai", openai, "https://api.z.ai/api/paas/v4").group("domestic"),
+        Preset::new(
+            "豆包（火山方舟）",
+            openai,
+            "https://ark.cn-beijing.volces.com/api/v3",
+        )
+        .group("domestic"),
+        Preset::new("MiniMax", openai, "https://api.minimaxi.com/v1").group("domestic"),
+        Preset::new("MiniMax（国际）", openai, "https://api.minimax.io/v1").group("domestic"),
+        Preset::new(
+            "腾讯混元",
+            openai,
+            "https://api.hunyuan.cloud.tencent.com/v1",
+        )
+        .group("domestic"),
+        Preset::new("百度千帆", openai, "https://qianfan.baidubce.com/v2").group("domestic"),
+        Preset::new("阶跃星辰", openai, "https://api.stepfun.com/v1").group("domestic"),
+        Preset::new(
+            "通义千问（国际）",
+            openai,
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        )
+        .group("domestic"),
+        Preset::new("Kimi（国际）", openai, "https://api.moonshot.ai/v1").group("domestic"),
+        Preset::new("硅基流动", openai, "https://api.siliconflow.cn/v1").group("platform"),
+        Preset::new(
+            "ModelScope",
+            openai,
+            "https://api-inference.modelscope.cn/v1",
+        )
+        .group("platform"),
+        Preset::new("Groq", openai, "https://api.groq.com/openai/v1").group("platform"),
+        Preset::new("Together", openai, "https://api.together.xyz/v1").group("platform"),
+        Preset::new("Fireworks", openai, "https://api.fireworks.ai/inference/v1").group("platform"),
+        Preset::new("Cerebras", openai, "https://api.cerebras.ai/v1").group("platform"),
+        Preset::new("LM Studio", openai, "http://localhost:1234/v1").group("local"),
+        Preset::new("vLLM", openai, "http://localhost:8000/v1").group("local"),
     ]
 }
 

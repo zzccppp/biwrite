@@ -2,9 +2,10 @@
 // The webview only ever sends document text and receives segment data;
 // file paths are chosen in native dialogs on the Rust side.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { GlossaryQuestion } from "./glossaryClose";
 import type {
   Effort,
   TestAnswer,
@@ -38,6 +39,8 @@ import type {
   PdfBox,
   PdfLang,
   ProjectCopy,
+  ProjectFiles,
+  ProjectSources,
   ProjectTranslateView,
   ProjectView,
   PromptView,
@@ -78,7 +81,8 @@ export const ipc = {
   /** The document's text on disk, to put in the editor (own language edited); nothing changes until `adoptDisk`. */
   reloadDocument: (document: number) => invoke<string | null>("reload_document", { document }),
   /** The editor holds `text` from `reloadDocument`: it becomes the file's known text if the disk still reads so. */
-  adoptDisk: (document: number, text: string) => invoke<boolean>("adopt_disk", { document, text }),
+  adoptDisk: (document: number, text: string) =>
+    invoke<SessionView["lineEnding"] | null>("adopt_disk", { document, text }),
   /** Open the document again from disk, with its paired file. */
   reopenFile: (document: number) => invoke<SessionView | null>("reopen_file", { document }),
   /** Pair again with the paired file as on disk; the editor keeps `text`. */
@@ -134,15 +138,40 @@ export const ipc = {
 /** Glossary commands. CSV files are picked in native dialogs on the Rust side. */
 export const glossaryIpc = {
   get: () => invoke<GlossaryEntry[]>("get_glossary"),
+  setDirty: (dirty: boolean) => invoke<void>("set_glossary_dirty", { dirty }),
+  close: () => invoke<void>("close_glossary"),
+  onClose: (ask: (question: GlossaryQuestion) => void) =>
+    getCurrentWebviewWindow().listen<GlossaryQuestion>("glossary-close-requested", (e) => ask(e.payload)),
+  acknowledgeClose: (id: number) => invoke<boolean>("acknowledge_glossary_close", { id }),
+  answerClose: (id: number, proceed: boolean) => invoke<void>("answer_glossary_close", { id, proceed }),
   save: (entries: GlossaryEntry[]) => invoke<GlossaryEntry[]>("save_glossary", { entries }),
   importCsv: () => invoke<GlossaryEntry[] | null>("import_glossary"),
   exportCsv: () => invoke<string | null>("export_glossary"),
 };
 
 /** Settings commands. API keys only ever travel *to* Rust (write-only). */
+export type CcStatus = "available" | "unknown" | "unavailable" | "missing" | "unsupported" | "invalid" | "quota" | "model" | "rate" | "server" | "network" | "timeout" | "rejected" | "testing" | "passed" | "imported";
+export type CcProgress = { id: number; status: CcStatus };
+export type CcScan = {
+  token: string;
+  found: boolean;
+  skipped: number;
+  rows: (CcProgress & { site: string; host: string; model: string; kind: string; keyTail: string; imported: boolean; reason: string })[];
+};
+export const ccauth = {
+  link: (kind: "repo" | "download") => invoke<void>("ccauth_link", { kind }),
+  scan: (file: boolean) => invoke<CcScan | null>("ccauth_scan", { export: file }),
+  cancel: (token: string) => invoke<void>("ccauth_cancel", { token }),
+  import: (token: string, ids: number[], update: (event: CcProgress) => void) => {
+    const progress = new Channel<CcProgress>();
+    progress.onmessage = update;
+    return invoke<CcProgress[]>("ccauth_import", { token, ids, progress });
+  },
+};
+
 export const settingsIpc = {
   get: () => invoke<SettingsView>("get_settings"),
-  saveProvider: (provider: ProviderConfig) => invoke<SettingsView>("save_provider", { provider }),
+  saveProvider: (provider: ProviderConfig) => invoke<[SettingsView, string]>("save_provider", { provider }),
   deleteProvider: (id: string) => invoke<SettingsView>("delete_provider", { id }),
   /** Replace the provider's keys with the pasted ones (one per line). */
   setApiKey: (id: string, key: string) => invoke<SettingsView>("set_api_key", { id, key }),
@@ -259,6 +288,9 @@ export const latexIpc = {
   chooseBin: () => invoke<TexStatus>("latex_choose_bin"),
   resetBin: () => invoke<TexStatus>("latex_reset_bin"),
   project: () => invoke<ProjectView | null>("latex_project"),
+  files: (paperOnly: boolean, hidden: string[]) => invoke<ProjectFiles | null>("latex_files", { paperOnly, hidden }),
+  sources: () => invoke<ProjectSources | null>("latex_sources"),
+  revealFile: (file: string) => invoke<void>("latex_reveal_file", { file }),
   /** Open another .tex file of the project (relative to its folder). */
   open: (file: string) => invoke<SessionView | null>("latex_open", { file }),
   openFolder: () => invoke<Opened | null>("latex_open_folder"),
@@ -322,8 +354,9 @@ export const updateIpc = {
   list: () => invoke<UpdatesView>("list_releases"),
   install: (tag: string) => invoke<InstalledView>("install_release", { tag }),
   relaunch: () => invoke<void>("relaunch"),
-  onProgress: (handler: (p: UpdateProgress) => void) =>
-    listen<UpdateProgress>("update-progress", (e) => handler(e.payload)),
+  progress: () => invoke<UpdateProgress | null>("update_progress"),
+  onProgress: (handler: (p: UpdateProgress | null) => void) =>
+    listen<UpdateProgress | null>("update-progress", (e) => handler(e.payload)),
 };
 
 /** Request log (model requests with their prompts and replies, no keys). */

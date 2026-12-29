@@ -15,6 +15,8 @@ pub struct SseEvent {
 #[derive(Debug, Default)]
 pub struct SseParser {
     buf: Vec<u8>,
+    after_cr: bool,
+    seen_line: bool,
     event: Option<String>,
     data: Vec<String>,
 }
@@ -22,16 +24,25 @@ pub struct SseParser {
 impl SseParser {
     /// Feed received bytes; returns the events completed by them.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
-        self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
-        while let Some(nl) = self.buf.iter().position(|b| *b == b'\n') {
-            let mut line: Vec<u8> = self.buf.drain(..=nl).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        for &byte in bytes {
+            let after_cr = std::mem::replace(&mut self.after_cr, byte == b'\r');
+            if after_cr && byte == b'\n' {
+                continue;
             }
+            if !matches!(byte, b'\r' | b'\n') {
+                self.buf.push(byte);
+                continue;
+            }
+            let line = std::mem::take(&mut self.buf);
             let line = String::from_utf8_lossy(&line);
-            if let Some(event) = self.line(&line) {
+            let text = if self.seen_line {
+                &line[..]
+            } else {
+                self.seen_line = true;
+                line.strip_prefix('\u{feff}').unwrap_or(&line)
+            };
+            if let Some(event) = self.line(text) {
                 out.push(event);
             }
         }
@@ -43,6 +54,8 @@ impl SseParser {
     /// cut mid-event is reported as an early end, not as bad data.
     pub fn finish(&mut self) {
         self.buf.clear();
+        self.after_cr = false;
+        self.seen_line = false;
         self.event = None;
         self.data.clear();
     }
@@ -81,6 +94,22 @@ impl SseParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leading_bom_and_line_endings_can_be_split_at_every_byte() {
+        for end in ["\n", "\r", "\r\n"] {
+            let stream =
+                format!("\u{feff}data: 甲{end}{end}data: 乙{end}{end}data: [DONE]{end}{end}");
+            let mut parser = SseParser::default();
+            let data: Vec<_> = stream
+                .as_bytes()
+                .chunks(1)
+                .flat_map(|byte| parser.feed(byte))
+                .map(|event| event.data)
+                .collect();
+            assert_eq!(data, ["甲", "乙", "[DONE]"], "line ending {end:?}");
+        }
+    }
 
     #[test]
     fn parses_events_across_chunk_boundaries() {

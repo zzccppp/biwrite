@@ -92,7 +92,7 @@ async fn saving_with_the_files_copies_what_the_paper_needs_and_changes_nothing_h
     state.engine.update(edited.clone());
     state.file().dirty = true;
 
-    let bundle = paper_bundle(&state).await.unwrap();
+    let bundle = paper_bundle(&state, &edited).await.unwrap();
     let dest = root.join("paper-copy");
     let copy = save_into(&state, edited.clone(), &bundle, dest.clone())
         .await
@@ -130,7 +130,7 @@ async fn saving_with_the_files_copies_what_the_paper_needs_and_changes_nothing_h
     let busy = root.join("busy");
     std::fs::create_dir_all(&busy).unwrap();
     std::fs::write(busy.join("mine.txt"), "mine").unwrap();
-    let bundle = paper_bundle(&state).await.unwrap();
+    let bundle = paper_bundle(&state, &edited).await.unwrap();
     assert!(
         save_into(&state, edited.clone(), &bundle, busy.clone())
             .await
@@ -155,7 +155,7 @@ async fn a_pair_is_saved_with_both_folders() {
     );
     settle(&state).await;
     assert!(state.file().pair.is_some(), "paired");
-    let bundle = paper_bundle(&state).await.unwrap();
+    let bundle = paper_bundle(&state, EN).await.unwrap();
     let dest = root.join("pair-copy");
     let copy = save_into(&state, EN.to_owned(), &bundle, dest.clone())
         .await
@@ -190,7 +190,7 @@ async fn the_translation_is_exported_with_the_files() {
     let (name, body, _) =
         crate::latex_commands::translation_tex(&state, EN.to_owned(), document).unwrap();
     assert_eq!(name, "paper_zh.tex");
-    let bundle = paper_bundle(&state).await.unwrap();
+    let bundle = paper_bundle(&state, EN).await.unwrap();
     let dest = root.join("export");
     let copy = export_into(&state, &name, body.clone(), false, &bundle, dest.clone())
         .await
@@ -233,7 +233,7 @@ async fn a_real_paper_saved_with_its_files_builds_there() {
     open(&state, &main, None);
     settle(&state).await;
     let text = state.engine.text();
-    let bundle = paper_bundle(&state).await.unwrap();
+    let bundle = paper_bundle(&state, EN).await.unwrap();
     eprintln!(
         "base {} with {} files, left out {:?}",
         bundle.base.display(),
@@ -279,4 +279,29 @@ async fn a_real_paper_saved_with_its_files_builds_there() {
     );
     assert_eq!(snapshot(&dir), before, "the original folder changed");
     std::fs::remove_dir_all(&dest).unwrap();
+}
+
+/// What the text names only since it was last saved goes along too.
+#[tokio::test]
+async fn files_named_since_the_last_save_are_copied() {
+    let dir = paper("named-since");
+    std::fs::write(dir.join("figures/new.pdf"), b"new").unwrap();
+    std::fs::write(dir.join("more.bib"), b"@misc{x}").unwrap();
+    let state = app_state(&dir);
+    open(&state, &dir.join("en/paper.tex"), None);
+    settle(&state).await;
+    let edited = EN.replace(
+        "\\end{document}",
+        "\\includegraphics{../figures/new.pdf}\n\\bibliography{../more}\n\\end{document}",
+    );
+    assert_ne!(edited, EN);
+    state.engine.update(edited.clone());
+    let dest = dir.join("copy");
+    let bundle = paper_bundle(&state, &edited).await.unwrap();
+    save_into(&state, edited, &bundle, dest.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(dest.join("figures/new.pdf")).unwrap(), b"new");
+    assert!(dest.join("more.bib").is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

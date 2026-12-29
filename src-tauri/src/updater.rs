@@ -88,7 +88,7 @@ pub struct UpdatesView {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Progress {
+pub struct Progress {
     tag: String,
     received: u64,
     total: u64,
@@ -108,6 +108,7 @@ pub struct InstalledView {
 
 #[derive(Default)]
 pub struct UpdateState {
+    active: Mutex<Option<Progress>>,
     /// The releases last listed, by tag (with their download URL).
     listed: Mutex<Vec<(GhRelease, Option<GhAsset>)>>,
     /// The app bundle replaced by an update (macOS), for relaunching.
@@ -115,9 +116,61 @@ pub struct UpdateState {
 }
 
 impl UpdateState {
+    fn active(&self) -> MutexGuard<'_, Option<Progress>> {
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self, tag: &str, total: u64) -> CommandResult<Installation<'_>> {
+        let mut active = self.active();
+        if active.is_some() {
+            return Err(fail("An update is already in progress."));
+        }
+        *active = Some(Progress {
+            tag: tag.to_owned(),
+            received: 0,
+            total,
+        });
+        Ok(Installation {
+            state: self,
+            app: None,
+        })
+    }
+
     fn listed(&self) -> MutexGuard<'_, Vec<(GhRelease, Option<GhAsset>)>> {
         self.listed.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+struct Installation<'a> {
+    state: &'a UpdateState,
+    app: Option<&'a AppHandle>,
+}
+
+impl Installation<'_> {
+    fn report(&self, received: u64) {
+        let mut active = self.state.active();
+        if let Some(progress) = active.as_mut() {
+            progress.received = received;
+        }
+        if let Some(app) = self.app {
+            let _ = app.emit(EVENT_UPDATE, active.clone());
+        }
+    }
+}
+
+impl Drop for Installation<'_> {
+    fn drop(&mut self) {
+        let mut active = self.state.active();
+        *active = None;
+        if let Some(app) = self.app {
+            let _ = app.emit(EVENT_UPDATE, None::<Progress>);
+        }
+    }
+}
+
+#[tauri::command]
+pub fn update_progress(state: Doc) -> Option<Progress> {
+    state.updates.active().clone()
 }
 
 fn fail(message: impl Into<String>) -> CommandError {
@@ -328,6 +381,9 @@ pub async fn install_release(
         return Err(fail("the installer is unexpectedly large"));
     }
     let sha256 = expected_sha256(&asset)?;
+    let mut job = state.updates.begin(&tag, asset.size)?;
+    job.app = Some(&app);
+    job.report(0);
     let dir = app
         .path()
         .app_cache_dir()
@@ -335,7 +391,7 @@ pub async fn install_release(
         .join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| CommandError::io(&dir, e))?;
     let file = dir.join(safe_name(&asset.name));
-    download(&app, &tag, &asset, &sha256, &file).await?;
+    download(&job, &asset, &sha256, &file).await?;
     let version = release.tag_name.trim_start_matches('v').to_owned();
     log::info!("downloaded BiWrite {version} ({})", asset.name);
     install(&app, &state, &file, version).await
@@ -382,8 +438,7 @@ fn shell_quote(path: &Path) -> String {
 
 /// Download to `file`, reporting progress, then check size and SHA-256.
 async fn download(
-    app: &AppHandle,
-    tag: &str,
+    job: &Installation<'_>,
     asset: &GhAsset,
     sha256: &str,
     file: &Path,
@@ -395,8 +450,7 @@ async fn download(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| fail(format!("download: {e}")))?;
-    let part = file.with_extension("part");
-    let mut out = std::fs::File::create(&part).map_err(|e| CommandError::io(&part, e))?;
+    let (part, mut out) = open_part(file)?;
     let mut hash = Sha256::new();
     let mut received = 0u64;
     let mut reported = Instant::now();
@@ -412,20 +466,13 @@ async fn download(
             }
             hash.update(&chunk);
             out.write_all(&chunk)
-                .map_err(|e| CommandError::io(&part, e))?;
+                .map_err(|e| CommandError::io(&part.0, e))?;
             if reported.elapsed() > Duration::from_millis(120) {
                 reported = Instant::now();
-                let _ = app.emit(
-                    EVENT_UPDATE,
-                    Progress {
-                        tag: tag.to_owned(),
-                        received,
-                        total: asset.size,
-                    },
-                );
+                job.report(received);
             }
         }
-        out.sync_all().map_err(|e| CommandError::io(&part, e))?;
+        out.sync_all().map_err(|e| CommandError::io(&part.0, e))?;
         if received != asset.size {
             return Err(fail(format!(
                 "the download is incomplete ({received} of {} bytes)",
@@ -438,21 +485,27 @@ async fn download(
                 "the download does not match the checksum GitHub reports",
             ));
         }
-        std::fs::rename(&part, file).map_err(|e| CommandError::io(file, e))
+        Ok(())
     }
     .await;
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
+    drop(out);
+    result?;
+    job.report(received);
+    std::fs::rename(&part.0, file).map_err(|e| CommandError::io(file, e))
+}
+
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
-    let _ = app.emit(
-        EVENT_UPDATE,
-        Progress {
-            tag: tag.to_owned(),
-            received,
-            total: asset.size,
-        },
-    );
-    result
+}
+
+fn open_part(file: &Path) -> CommandResult<(Part, std::fs::File)> {
+    let part = file.with_extension(format!("{}.part", std::process::id()));
+    let out = std::fs::File::create_new(&part).map_err(|e| CommandError::io(&part, e))?;
+    Ok((Part(part), out))
 }
 
 #[cfg(target_os = "macos")]
@@ -642,6 +695,47 @@ mod tests {
             browser_download_url: format!("https://example.invalid/{name}"),
             digest: Some("sha256:ABCDEF".into()),
         }
+    }
+
+    #[test]
+    fn duplicate_download_cannot_truncate_active_part() {
+        let dir = std::env::temp_dir().join(format!("biwrite-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test.exe");
+        let (part, mut first) = open_part(&file).unwrap();
+        first.write_all(b"first").unwrap();
+        let second = open_part(&file);
+        let length = first.metadata().unwrap().len();
+        let blocked = second.is_err();
+        drop(second);
+        drop(first);
+        let path = part.0.clone();
+        drop(part);
+        let cancelled = !path.exists();
+        let failed = || -> CommandResult<()> {
+            let (_part, mut out) = open_part(&file)?;
+            out.write_all(b"partial").unwrap();
+            Err(fail("interrupted"))
+        };
+        assert!(failed().is_err());
+        assert!(!path.exists());
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(length, 5, "duplicate download truncated active part");
+        assert!(blocked);
+        assert!(cancelled);
+    }
+
+    #[test]
+    fn installation_owns_progress_until_dropped() {
+        let state = UpdateState::default();
+        let job = state.begin("v1", 10).unwrap();
+        job.report(5);
+        assert!(state.begin("v1", 10).is_err());
+        assert!(state.begin("v2", 20).is_err());
+        assert_eq!(state.active().as_ref().unwrap().received, 5);
+        drop(job);
+        assert!(state.active().is_none());
+        assert!(state.begin("v1", 10).is_ok());
     }
 
     #[test]

@@ -98,6 +98,7 @@ pub struct DocumentModel {
     latex_engine: LatexEngine,
     preamble: Option<PreambleIndex>,
     segments: Vec<DocSegment>,
+    paired: Option<(Mode, String, Vec<SegmentId>)>,
     next_id: u64,
 }
 
@@ -141,6 +142,12 @@ impl DocumentModel {
         &self.segments
     }
 
+    /// Keep the positional identities referenced by the paired file across undo.
+    pub fn remember_pair(&mut self) {
+        let ids = self.segments.iter().map(|s| s.id).collect();
+        self.paired = Some((self.mode, self.text.clone(), ids));
+    }
+
     /// The next ID that would be allocated.
     pub fn next_id(&self) -> u64 {
         self.next_id
@@ -172,11 +179,16 @@ impl DocumentModel {
             segment_with(&text, mode, self.latex_engine, self.preamble.as_ref())
                 .into_iter()
                 .map(|s| {
-                    let hash = hash_segment(&s, &text);
+                    let hash = hash_segment(&s, &text, mode);
                     (s, hash)
                 })
                 .collect();
-        let ids = align(&self.segments, &self.text, &new, &text, expected);
+        let ids = match &self.paired {
+            Some((m, saved, ids)) if *m == mode && *saved == text && ids.len() == new.len() => {
+                ids.iter().copied().map(Some).collect()
+            }
+            _ => align(&self.segments, &self.text, &new, &text, expected),
+        };
 
         let mut report = ApplyReport::default();
         let old_by_id: HashMap<SegmentId, (SegmentKind, ContentHash)> =
@@ -214,9 +226,9 @@ impl DocumentModel {
     }
 }
 
-fn hash_segment(seg: &Segment, text: &str) -> ContentHash {
+fn hash_segment(seg: &Segment, text: &str, mode: Mode) -> ContentHash {
     if seg.kind.is_translatable() {
-        ContentHash::of(seg.content(text))
+        ContentHash::of_content(seg.content(text), mode)
     } else {
         ContentHash::of_raw(seg.source(text).as_bytes())
     }

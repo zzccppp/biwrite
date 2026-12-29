@@ -108,6 +108,7 @@ export interface DiskView {
 }
 
 export interface SavedView {
+  figuresKept?: string[];
   path: string;
   name: string;
   suggestedMode: Mode;
@@ -117,6 +118,7 @@ export interface SavedView {
   otherLanguage: number;
   /** A part saved under a new name: the main file that still includes the old one. */
   notInRoot?: string;
+  noteSaveFailed: boolean;
 }
 
 /** A paper saved, or its translation exported, into a new folder with its files. */
@@ -188,6 +190,7 @@ export interface ProviderView extends ProviderConfig {
 }
 
 export interface Preset {
+  group: "official" | "domestic" | "platform" | "local";
   name: string;
   kind: ProviderKind;
   wireApi: WireApi;
@@ -229,6 +232,8 @@ export interface SettingsView {
   matchPool: boolean;
   /** Parallel requests in effect. */
   effectiveConcurrency: number;
+  usableKeyCount: number;
+  poolConcurrency: number | null;
   latex: LatexSettings;
   /** Look for a newer release at startup. */
   checkUpdates: boolean;
@@ -810,6 +815,18 @@ export interface TexStatus {
   compileOnSave: boolean;
 }
 
+export interface ProjectFiles {
+  folder: string;
+  files: string[];
+  truncated: boolean;
+}
+
+export interface ProjectSources {
+  folder: string;
+  root: string;
+  files: { file: string; text: string }[];
+}
+
 export interface ProjectView {
   folder: string;
   /** Root file, relative to the project folder. */
@@ -957,6 +974,8 @@ export interface PairView {
   /** Paragraphs paired, of the open document's. */
   paired: number;
   units: number;
+  /** Paragraphs the paired file takes nothing from: it does not wait for their translations. */
+  unpaired: number[];
   /** The paired file has changes not written yet. */
   dirty: boolean;
 }
@@ -976,6 +995,8 @@ export interface MirrorSaved {
   deferred: boolean;
   /** The paired file still lags behind the saved document. */
   behind: boolean;
+  /** The pair as it is now: Save As moves it, and new paragraphs join it. */
+  pair?: PairView | null;
 }
 
 /** A paragraph of another file of the paper, for the whole-paper view. */

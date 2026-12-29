@@ -41,6 +41,12 @@ fn app_with(
     let app = mock_builder()
         .invoke_handler(tauri::generate_handler![
             crate::commands::get_session,
+            crate::glossary_commands::get_glossary,
+            crate::glossary_commands::close_glossary,
+            crate::glossary_commands::set_glossary_dirty,
+            crate::glossary_commands::acknowledge_glossary_close,
+            crate::glossary_commands::answer_glossary_close,
+            crate::glossary_commands::save_glossary,
             crate::settings_commands::set_batch_size,
         ])
         .build(mock_context(noop_assets()))
@@ -196,6 +202,483 @@ async fn quitting_asks_about_any_window_with_changes() {
     assert!(state.forget("doc-2").is_some());
     assert_eq!(state.documents().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn edit_glossary(window: &WebviewWindow<MockRuntime>) {
+    invoke(window, "get_glossary", json!({})).unwrap();
+    invoke(window, "set_glossary_dirty", json!({ "dirty": true })).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_document_with_a_glossary_draft_asks_before_closing() {
+    let dir = temp("glossary-close");
+    let main = app_state(&dir);
+    let (_app, windows) = app_with(&main, &["main"]);
+    let window = &windows[0];
+    crate::commands::open_path(&main, write(&dir, "paper.md", "Saved.\n"))
+        .await
+        .unwrap();
+    edit_glossary(window);
+    assert!(!main.file().unsaved());
+    assert!(main.needs_close_confirmation());
+    assert!(main.any_unsaved());
+    invoke(window, "set_glossary_dirty", json!({ "dirty": false })).unwrap();
+    assert!(!main.any_unsaved());
+    assert!(!main.needs_close_confirmation());
+    invoke(window, "close_glossary", json!({})).unwrap();
+    assert!(!main.needs_close_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_checks_glossary_drafts_in_other_windows() {
+    let dir = temp("glossary-quit");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let other = second(&main, &app);
+    edit_glossary(&windows[1]);
+    assert!(!main.needs_close_confirmation());
+    assert!(main.needs_quit_confirmation());
+    assert!(other.needs_close_confirmation());
+    assert!(main.any_unsaved());
+    crate::on_window_event(&windows[1].as_ref().window(), &WindowEvent::Destroyed);
+    assert!(!other.needs_close_confirmation());
+    assert!(!main.needs_quit_confirmation());
+    assert!(!main.any_unsaved());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn glossary_questions(window: &WebviewWindow<MockRuntime>) -> std::sync::mpsc::Receiver<Value> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window.listen("glossary-close-requested", move |event| {
+        tx.send(serde_json::from_str(event.payload()).unwrap())
+            .unwrap();
+    });
+    rx
+}
+
+fn answer(window: &WebviewWindow<MockRuntime>, question: &Value, proceed: bool) {
+    invoke(
+        window,
+        "answer_glossary_close",
+        json!({ "id": question["id"], "proceed": proceed }),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hiding_keeps_the_draft_and_cancelling_a_window_close_keeps_asking() {
+    let dir = temp("glossary-hide");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    edit_glossary(window);
+    let close = |to_tray| {
+        let mut prevented = false;
+        crate::close_requested(&window.as_ref().window(), to_tray, || prevented = true);
+        assert!(prevented);
+    };
+    close(true);
+    assert!(questions.try_recv().is_err());
+    assert!(main.any_unsaved());
+    for _ in 0..2 {
+        close(false);
+        let question = questions.try_recv().unwrap();
+        assert_eq!(question["quit"], false);
+        assert!(acknowledge(window, &question));
+        answer(window, &question, false);
+        assert!(app.get_webview_window("main").is_some());
+        assert!(main.needs_close_confirmation());
+    }
+    close(false);
+    let question = questions.try_recv().unwrap();
+    assert!(acknowledge(window, &question));
+    answer(window, &question, true);
+    assert!(!main.needs_quit_confirmation());
+    assert!(main.settings().glossary.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_and_tray_quit_ask_each_panel_and_cancel_withdraws_discards() {
+    let dir = temp("glossary-tray");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let other = second(&main, &app);
+    let first = glossary_questions(&windows[0]);
+    let second = glossary_questions(&windows[1]);
+    edit_glossary(&windows[1]);
+    let mut prevented = false;
+    crate::exit_requested(app.handle(), || prevented = true);
+    assert!(prevented);
+    let question = second.try_recv().unwrap();
+    assert_eq!(question["quit"], true);
+    assert!(acknowledge(&windows[1], &question));
+    assert!(first.try_recv().is_err());
+    answer(&windows[1], &question, false);
+    assert!(main.needs_quit_confirmation());
+
+    crate::tray::quit_app(app.handle());
+    let question = second.try_recv().unwrap();
+    assert_eq!(question["quit"], true);
+    assert!(acknowledge(&windows[1], &question));
+    edit_glossary(&windows[0]);
+    answer(&windows[1], &question, true);
+    assert!(!other.needs_close_confirmation());
+    let next = first.try_recv().unwrap();
+    assert!(acknowledge(&windows[0], &next));
+    crate::tray::quit_app(app.handle());
+    assert!(first.try_recv().is_err() && second.try_recv().is_err());
+    answer(&windows[0], &next, false);
+    assert!(main.needs_close_confirmation());
+    assert!(other.needs_close_confirmation());
+    assert_eq!(main.documents().len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_glossary_save_reports_why_and_blocks_quit_until_saved() {
+    let dir = temp("glossary-write");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    edit_glossary(window);
+    crate::tray::quit_app(app.handle());
+    let question = questions.try_recv().unwrap();
+    assert!(acknowledge(window, &question));
+    // A directory in place of the file makes even a privileged write fail.
+    std::fs::create_dir(&main.paths.settings).unwrap();
+    let draft = json!({ "entries": [{ "term": "draft", "translation": "草稿" }] });
+    let error = invoke(window, "save_glossary", draft.clone()).unwrap_err();
+    assert!(error.as_str().unwrap().contains("could not save settings"));
+    assert!(main.settings().glossary.is_empty());
+    assert!(main.needs_quit_confirmation());
+    assert!(app.get_webview_window("main").is_some());
+    answer(window, &question, false);
+    std::fs::remove_dir(&main.paths.settings).unwrap();
+    crate::close_requested(&window.as_ref().window(), false, || {});
+    let retry = questions.try_recv().unwrap();
+    assert!(acknowledge(window, &retry));
+    invoke(window, "save_glossary", draft).unwrap();
+    assert!(!main.any_unsaved());
+    answer(window, &retry, true);
+    assert!(!main.needs_quit_confirmation());
+    assert_eq!(
+        crate::settings::load(&main.paths.settings).glossary[0].term,
+        "draft"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reloading_drops_only_the_old_panels_draft_and_pending_question() {
+    let dir = temp("glossary-reload");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let other = second(&main, &app);
+    let questions = glossary_questions(&windows[0]);
+    edit_glossary(&windows[0]);
+    crate::tray::quit_app(app.handle());
+    let stale = questions.try_recv().unwrap();
+    edit_glossary(&windows[1]);
+    crate::page_started(windows[0].as_ref());
+    invoke(&windows[0], "set_glossary_dirty", json!({ "dirty": true })).unwrap();
+    assert!(!main.needs_close_confirmation());
+    assert!(other.needs_close_confirmation());
+    edit_glossary(&windows[0]);
+    answer(&windows[0], &stale, true);
+    assert!(main.needs_close_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_panel_clears_even_a_question_still_in_transit() {
+    let dir = temp("glossary-unmount");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    invoke(window, "get_glossary", json!({})).unwrap();
+    invoke(window, "set_glossary_dirty", json!({ "dirty": true })).unwrap();
+    crate::tray::quit_app(app.handle());
+    let stale = questions.try_recv().unwrap();
+    invoke(window, "close_glossary", json!({})).unwrap();
+    answer(window, &stale, true);
+    assert!(!main.needs_close_confirmation());
+    assert!(!main.any_unsaved());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn acknowledge(window: &WebviewWindow<MockRuntime>, question: &Value) -> bool {
+    invoke(
+        window,
+        "acknowledge_glossary_close",
+        json!({ "id": question["id"] }),
+    )
+    .unwrap()
+        == true
+}
+
+type Reply = Box<dyn FnOnce(bool) + Send>;
+
+#[derive(Default)]
+pub(crate) struct DiscardDialog(pub std::sync::Mutex<Option<Reply>>);
+
+impl DiscardDialog {
+    fn reply(&self, discard: bool) {
+        let callback = self
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .expect("native discard dialog");
+        callback(discard);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_glossary_never_waits_for_the_webview() {
+    let dir = temp("glossary-clean");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    invoke(window, "get_glossary", json!({})).unwrap();
+    crate::close_requested(&window.as_ref().window(), false, || {
+        panic!("clean close blocked")
+    });
+    crate::exit_requested(app.handle(), || panic!("clean quit blocked"));
+    assert!(questions.try_recv().is_err());
+    edit_glossary(window);
+    invoke(window, "set_glossary_dirty", json!({ "dirty": false })).unwrap();
+    assert!(!main.needs_quit_confirmation());
+    main.file().dirty = true;
+    assert!(main.needs_close_confirmation());
+    assert!(!main.glossary_draft().needs_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_close_uses_native_discard_only_without_receipt() {
+    let dir = temp("glossary-fallback");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    app.manage(DiscardDialog::default());
+    let dialog = app.state::<DiscardDialog>();
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    edit_glossary(window);
+    let close = || crate::close_requested(&window.as_ref().window(), false, || {});
+    close();
+    let stale = questions.try_recv().unwrap();
+    assert!(dialog.0.lock().unwrap().is_none());
+    close();
+    close(); // The native question is already open.
+    answer(window, &stale, true);
+    assert!(main.needs_close_confirmation());
+    dialog.reply(false);
+    assert!(main.needs_close_confirmation());
+    assert!(!acknowledge(window, &stale));
+    close();
+    let received = questions.try_recv().unwrap();
+    assert!(acknowledge(window, &received));
+    close();
+    assert!(dialog.0.lock().unwrap().is_none());
+    assert!(questions.try_recv().is_err());
+    answer(window, &received, false);
+    close();
+    let late = questions.try_recv().unwrap();
+    close();
+    assert!(!acknowledge(window, &late));
+    answer(window, &late, false);
+    dialog.reply(true);
+    assert!(!main.needs_quit_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_glossary_discard_still_checks_the_document() {
+    let dir = temp("glossary-native-document");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    app.manage(DiscardDialog::default());
+    let dialog = app.state::<DiscardDialog>();
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    main.file().dirty = true;
+    edit_glossary(window);
+    let close = || crate::close_requested(&window.as_ref().window(), false, || {});
+    close();
+    let question = questions.try_recv().unwrap();
+    let wrong_id = question["id"].as_u64().unwrap() + 1;
+    assert!(!acknowledge(window, &json!({ "id": wrong_id })));
+    close();
+    dialog.reply(true);
+    assert!(!main.glossary_draft().needs_confirmation());
+    assert!(main.needs_close_confirmation());
+    dialog.reply(false);
+    assert!(main.glossary_draft().needs_confirmation());
+    assert!(app.get_webview_window("main").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_document_discard_asks_the_panel_again_on_close_or_quit() {
+    let dir = temp("glossary-panel-document");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main"]);
+    app.manage(DiscardDialog::default());
+    let dialog = app.state::<DiscardDialog>();
+    let window = &windows[0];
+    let questions = glossary_questions(window);
+    main.file().dirty = true;
+    edit_glossary(window);
+
+    let close = || crate::close_requested(&window.as_ref().window(), false, || {});
+    close();
+    let question = questions.try_recv().unwrap();
+    assert_eq!(question["quit"], false);
+    assert!(acknowledge(window, &question));
+    assert!(dialog.0.lock().unwrap().is_none());
+    answer(window, &question, true);
+    assert!(!main.glossary_draft().needs_confirmation());
+    dialog.reply(false);
+    assert!(main.glossary_draft().needs_confirmation());
+    assert!(main.file().dirty);
+    assert!(app.get_webview_window("main").is_some());
+
+    // Retry without reopening or editing the panel.
+    for quit in [false, true] {
+        if quit {
+            crate::exit_requested(app.handle(), || {});
+        } else {
+            close();
+        }
+        let retry = questions.try_recv().unwrap();
+        assert_ne!(retry["id"], question["id"]);
+        assert_eq!(retry["quit"], quit);
+        assert!(acknowledge(window, &retry));
+        answer(window, &retry, false);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_quit_can_discard_an_unresponsive_panel_and_continue() {
+    let dir = temp("glossary-fallback-quit");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    app.manage(DiscardDialog::default());
+    let other = second(&main, &app);
+    let questions = glossary_questions(&windows[1]);
+    edit_glossary(&windows[0]);
+    crate::exit_requested(app.handle(), || {});
+    edit_glossary(&windows[1]);
+    crate::tray::quit_app(app.handle());
+    app.state::<DiscardDialog>().reply(true);
+    assert!(!main.needs_close_confirmation());
+    let next = questions.try_recv().unwrap();
+    assert_eq!(next["quit"], true);
+    assert!(acknowledge(&windows[1], &next));
+    answer(&windows[1], &next, false);
+    assert!(main.needs_close_confirmation() && other.needs_close_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_window_close_does_not_block_another_window() {
+    let dir = temp("glossary-independent");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let other = second(&main, &app);
+    let first = glossary_questions(&windows[0]);
+    let second = glossary_questions(&windows[1]);
+    edit_glossary(&windows[0]);
+    crate::close_requested(&windows[0].as_ref().window(), false, || {});
+    let asked = first.try_recv().unwrap();
+    crate::close_requested(&windows[1].as_ref().window(), false, || {
+        panic!("unrelated close blocked")
+    });
+    edit_glossary(&windows[1]);
+    crate::close_requested(&windows[1].as_ref().window(), false, || {});
+    let own = second.try_recv().unwrap();
+    assert!(!acknowledge(&windows[1], &asked));
+    assert!(acknowledge(&windows[1], &own));
+    answer(&windows[1], &own, false);
+    assert!(other.needs_close_confirmation());
+    assert!(acknowledge(&windows[0], &asked));
+    crate::tray::quit_app(app.handle());
+    assert!(second.try_recv().is_err());
+    answer(&windows[0], &asked, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_two_panels_merges_other_terms_and_uses_the_last_edit() {
+    let dir = temp("glossary-overlap");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let other = second(&main, &app);
+    let save =
+        |window, entries: Value| invoke(window, "save_glossary", json!({ "entries": entries }));
+    for window in &windows {
+        edit_glossary(window);
+    }
+    let a = json!({ "term": "draft", "translation": "草稿" });
+    let b = json!({ "term": "paper", "translation": "论文" });
+    save(&windows[0], json!([a])).unwrap();
+    assert!(other.needs_close_confirmation() && main.any_unsaved());
+    let both = save(&windows[1], json!([b])).unwrap();
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    assert!(both.as_array().unwrap().contains(&a) && both.as_array().unwrap().contains(&b));
+    for window in &windows {
+        edit_glossary(window);
+    }
+    let first = json!({ "term": "draft", "translation": "初稿" });
+    let last = json!({ "term": "draft", "translation": "草案" });
+    let paper = json!({ "term": "paper", "translation": "文章" });
+    save(&windows[0], json!([first, paper])).unwrap();
+    let merged = save(&windows[1], json!([last, b])).unwrap();
+    assert_eq!(merged, json!([last, paper]));
+    assert!(!main.any_unsaved());
+
+    // A later deletion wins over an edit, and a later edit over a deletion.
+    for window in &windows {
+        edit_glossary(window);
+    }
+    save(&windows[0], json!([a])).unwrap();
+    assert_eq!(save(&windows[1], json!([b])).unwrap(), json!([b]));
+    assert_eq!(
+        crate::settings::load(&main.paths.settings).glossary[0].term,
+        "paper"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrently_added_terms_match_ignoring_case_and_keep_the_last_spelling() {
+    let dir = temp("glossary-add");
+    let main = app_state(&dir);
+    let (app, windows) = app_with(&main, &["main", "doc-2"]);
+    let _other = second(&main, &app);
+    for window in &windows {
+        edit_glossary(window);
+    }
+    let first = json!({ "term": "Draft", "translation": "初稿" });
+    let last = json!({ "term": "draft", "translation": "草案" });
+    let other = json!({ "term": "paper", "translation": "论文" });
+    invoke(
+        &windows[0],
+        "save_glossary",
+        json!({ "entries": [first, other] }),
+    )
+    .unwrap();
+    let merged = invoke(&windows[1], "save_glossary", json!({ "entries": [last] })).unwrap();
+    assert_eq!(merged, json!([last, other]));
+    assert!(!main.needs_quit_confirmation());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn write(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {

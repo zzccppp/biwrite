@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modal } from "../modal";
   import { count, type MessageKey, t } from "../i18n.svelte";
   import { errorMessage, logIpc } from "../ipc";
   import { compare, differs, formatClock, formatCount, formatDuration, summarize, type Comparison } from "../logFormat";
@@ -197,7 +198,7 @@
 {/snippet}
 
 <div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="log-title">
+<div use:modal class="sheet" role="dialog" aria-modal="true" aria-labelledby="log-title">
   <header>
     <h2 id="log-title" class="smallcaps">{t("log.title")}</h2>
     <span class="count">

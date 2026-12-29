@@ -154,21 +154,57 @@ pub(crate) fn endpoint_label(url: &str) -> String {
 
 /// Tracks one HTTP request. Dropping it before [`finish`](Self::finish)
 /// means the request future was cancelled, which is reported as such.
-pub(crate) struct Tap {
+pub(crate) struct Tap<'a> {
     observer: Arc<dyn RequestObserver>,
+    key: &'a str,
     pub record: RequestRecord,
     start: Instant,
     done: bool,
 }
 
-impl Tap {
-    pub fn start(observer: &Arc<dyn RequestObserver>, mut record: RequestRecord) -> Self {
+fn mask(text: &str, key: &str) -> String {
+    if key.is_empty() {
+        crate::http::redact(text, "")
+    } else {
+        crate::http::redact(&text.replace(key, "[redacted]"), "")
+    }
+}
+
+impl<'a> Tap<'a> {
+    pub fn start(
+        observer: &Arc<dyn RequestObserver>,
+        key: &'a str,
+        mut record: RequestRecord,
+    ) -> Self {
         record.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         record.started_at = now_ms();
         record.state = RecordState::InFlight;
+        record.system = clip(&mask(&record.system, key));
+        record.user = clip(&mask(&record.user, key));
+        for text in [
+            &mut record.provider,
+            &mut record.endpoint,
+            &mut record.purpose,
+        ] {
+            *text = mask(text, key);
+        }
+        for text in [
+            &mut record.request.model,
+            &mut record.request.effort,
+            &mut record.request.service_tier,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *text = mask(text, key);
+        }
+        if let Some(usage) = record.key.as_mut().filter(|_| key.chars().count() <= 4) {
+            usage.tail.clear();
+        }
         observer.record(&record);
         Self {
             observer: Arc::clone(observer),
+            key,
             record,
             start: Instant::now(),
             done: false,
@@ -196,7 +232,7 @@ impl Tap {
         let r = &mut self.record.response;
         let set = |slot: &mut Option<String>, v: Option<&str>| {
             if let Some(v) = v.map(str::trim).filter(|v| !v.is_empty()) {
-                *slot = Some(v.to_owned());
+                *slot = Some(mask(v, self.key));
             }
         };
         set(&mut r.model, model);
@@ -214,11 +250,11 @@ impl Tap {
 
     /// The text that came back.
     pub fn output(&mut self, text: &str) {
-        self.record.output = clip(text);
+        self.record.output = clip(&mask(text, self.key));
     }
 
     pub fn note(&mut self, note: impl Into<String>) {
-        self.record.notes.push(note.into());
+        self.record.notes.push(mask(&note.into(), self.key));
     }
 
     /// Report the outcome. `output_chars` is the size of the text received.
@@ -230,14 +266,14 @@ impl Tap {
             Ok(_) => self.record.state = RecordState::Ok,
             Err(e) => {
                 self.record.state = RecordState::Error;
-                self.record.error = Some(e.to_string());
+                self.record.error = Some(mask(&e.to_string(), self.key));
             }
         }
         self.observer.record(&self.record);
     }
 }
 
-impl Drop for Tap {
+impl Drop for Tap<'_> {
     fn drop(&mut self) {
         if !self.done {
             self.record.duration_ms = Some(self.elapsed_ms());
@@ -268,6 +304,7 @@ mod tests {
         let observer: Arc<dyn RequestObserver> = collect.clone();
         let mut tap = Tap::start(
             &observer,
+            "",
             RequestRecord {
                 purpose: "translate".into(),
                 ..Default::default()
@@ -284,7 +321,7 @@ mod tests {
             ..Default::default()
         });
         tap.finish(&Ok::<(), TranslateError>(()), 7);
-        drop(Tap::start(&observer, RequestRecord::default()));
+        drop(Tap::start(&observer, "", RequestRecord::default()));
 
         let seen = collect.0.lock().unwrap();
         assert_eq!(seen.len(), 4);

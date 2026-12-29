@@ -8,7 +8,7 @@
   interface Props {
     /** Provider being edited; `id === ""` for a new one. */
     provider: ProviderView;
-    onsaved: (view: SettingsView, id: string) => void;
+    onsaved: (view: SettingsView, id: string | null) => void;
     ondeleted: (view: SettingsView) => void;
   }
 
@@ -252,13 +252,19 @@
   }
 
   async function save(): Promise<void> {
+    const source = draft;
+    const config = $state.snapshot(source);
     const key = keyInput.trim();
     const typedModel = draft.model.trim();
     modelOpen = false;
     filtering = false;
     await act("save", async () => {
-      const view = await settingsIpc.saveProvider($state.snapshot(draft));
-      const id = isNew ? (view.providers.at(-1)?.id ?? "") : draft.id;
+      const [view, id] = await settingsIpc.saveProvider(config);
+      if (draft !== source) {
+        onsaved(view, null);
+        if (key && id) onsaved(await settingsIpc.setApiKey(id, key), null);
+        return;
+      }
       // Report the saved provider right away, so a failing key below can't
       // leave the form "new" (and a second click create a duplicate).
       onsaved(view, id);
@@ -267,7 +273,9 @@
         customModels = [...customModels, typedModel];
       }
       if (key && id) {
-        onsaved(await settingsIpc.setApiKey(id, key), id);
+        const updated = await settingsIpc.setApiKey(id, key);
+        if (draft.id !== id) return onsaved(updated, null);
+        onsaved(updated, id);
         keyInput = "";
       }
       message = { ok: true, text: t("common.saved") };

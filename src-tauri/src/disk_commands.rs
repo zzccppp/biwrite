@@ -10,7 +10,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use biwrite_core::TextFile;
+use biwrite_core::{LineEnding, TextFile};
 use serde::{Deserialize, Serialize};
 use tauri::WebviewWindow;
 
@@ -231,13 +231,27 @@ pub(crate) async fn reload(state: &Document, document: u64) -> CommandResult<Opt
 
 /// The editor holds `text`, read by [`reload_document`]: if the file on
 /// disk still reads so, it is what the app knows of the file from now on.
-/// Returns whether it was (else it changed again, and is reported again).
+/// Returns its line endings, or `None` if it changed again (and is reported
+/// again).
 #[tauri::command]
-pub async fn adopt_disk(state: Doc, document: u64, text: String) -> CommandResult<bool> {
-    adopt(&state, document, &text).await
+pub async fn adopt_disk(
+    state: Doc,
+    document: u64,
+    text: String,
+) -> CommandResult<Option<LineEnding>> {
+    adopt_as_read(&state, document, &text).await
 }
 
-/// See [`adopt_disk`].
+pub(crate) async fn adopt_as_read(
+    state: &Document,
+    document: u64,
+    text: &str,
+) -> CommandResult<Option<LineEnding>> {
+    let adopted = adopt(state, document, text).await?;
+    Ok(adopted.then(|| state.file().file.line_ending()))
+}
+
+/// Whether it was; see [`adopt_disk`].
 pub(crate) async fn adopt(state: &Document, document: u64, text: &str) -> CommandResult<bool> {
     let _no_save_meanwhile = state.save_lock.lock().await;
     if state.engine.document() != document {
@@ -334,7 +348,7 @@ pub(crate) async fn repair(
             (Some(path), Some(pair)) => (
                 path,
                 fs.file.text().to_owned(),
-                pairing::behind_paragraphs(state, pair),
+                pairing::behind_paragraphs(state, pair, fs.file.text()),
             ),
             _ => return Ok(None),
         }

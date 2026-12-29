@@ -67,6 +67,39 @@ async fn undo_while_request_in_flight_makes_no_new_call() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn undo_cancels_forced_request_for_previous_text() {
+    for retry in [false, true] {
+        let h = harness(EngineSettings::default());
+        h.engine.set_auto_translate(false);
+        let original = "We measure the average response time.";
+        let known = "我们测定平均响应耗时。";
+        let id = h
+            .engine
+            .load_known(
+                original.into(),
+                biwrite_core::Mode::Plain,
+                biwrite_core::Direction::EnZh,
+                vec![(0, known.into())],
+            )
+            .layout[0]
+            .id;
+        h.engine.update(original.replace("average", "mean average"));
+        if retry {
+            h.engine.retranslate(id).unwrap();
+        } else {
+            assert_eq!(h.engine.continue_translation(false), 1);
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(h.translator.calls(), 1);
+        h.engine.update(original.into());
+        settle(&h.engine).await;
+        assert_eq!(h.translator.calls(), 1, "undo issued another request");
+        assert_eq!(h.engine.translations(), vec![(id, Some(known.into()))]);
+        assert!(h.engine.has_exact_translation(id));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn moving_a_paragraph_makes_no_calls() {
     let h = harness(EngineSettings::default());
     let mut paras = paragraphs(50);
@@ -106,6 +139,52 @@ async fn cache_is_shared_across_documents() {
     settle(&h.engine).await;
     assert_eq!(h.translator.calls(), 6);
     assert_eq!(h.engine.usage().cache_hits, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn translation_identity_preserves_mode_and_protected_bytes() {
+    use biwrite_core::Mode;
+
+    let h = harness(EngineSettings::default());
+    let source = "Use `a b`, $c d$, and [this](<x y>) today.";
+    loaded(&h, source).await;
+    h.engine.set_mode(Mode::Markdown, source.into());
+    settle(&h.engine).await;
+    let mode_calls = h.translator.calls();
+    let mut counts = Vec::new();
+    for text in [
+        "Use `a  b`, $c d$, and [this](<x y>) today.",
+        "Use `a  b`, $c  d$, and [this](<x y>) today.",
+        "Use `a  b`, $c  d$, and [this](<x  y>) today.",
+        "Use   `a  b`, $c  d$, and [this](<x  y>) today.",
+    ] {
+        h.engine.update(text.into());
+        settle(&h.engine).await;
+        counts.push(h.translator.calls());
+    }
+    assert_eq!((mode_calls, counts), (2, vec![3, 4, 5, 5]));
+}
+
+/// A plain text's translation, its code reversed, is not taken over by
+/// Markdown, also after a pause.
+#[tokio::test(start_paused = true)]
+async fn a_new_mode_waits_for_its_own_translation_while_paused() {
+    use biwrite_core::Mode;
+
+    let h = harness(EngineSettings::default());
+    let source = "Run `print` now.\n\nNothing special here.";
+    loaded(&h, source).await;
+    h.engine.set_auto_translate(false);
+    h.engine.set_mode(Mode::Markdown, source.into());
+    settle(&h.engine).await;
+    assert_eq!(h.translator.calls(), 2, "paused");
+    let states = h.engine.snapshot().states;
+    assert_eq!(states[0].status, SegmentStatus::Stale);
+    h.engine.set_auto_translate(true);
+    settle(&h.engine).await;
+    assert_eq!(h.translator.calls(), 3, "only the paragraph with code");
+    let translation = h.engine.snapshot().states[0].text.clone().unwrap();
+    assert!(translation.contains("`print`"), "{translation}");
 }
 
 #[tokio::test(start_paused = true)]

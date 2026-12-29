@@ -17,6 +17,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::assist_commands::AssistState;
 use crate::error::CommandError;
+use crate::glossary_commands::GlossaryDraft;
 use crate::latex_commands::LatexState;
 use crate::pairing::{PairState, PairView};
 use crate::request_log::RequestLog;
@@ -285,11 +286,12 @@ impl AppState {
 
     /// Some window has changes that are not on disk.
     pub fn any_unsaved(&self) -> bool {
-        self.documents().iter().any(|d| d.is_dirty())
+        self.documents()
+            .iter()
+            .any(|d| d.is_dirty() || d.glossary_draft().dirty)
     }
 
-    /// Quitting must ask first: a window with unsaved changes the author
-    /// did not agree to discard.
+    /// Quitting must ask about unsaved glossary edits and files.
     pub fn needs_quit_confirmation(&self) -> bool {
         self.documents()
             .iter()
@@ -301,6 +303,7 @@ impl AppState {
     pub fn withdraw_discards(&self) {
         for doc in self.documents() {
             doc.discard_confirmed.store(false, Ordering::SeqCst);
+            doc.glossary_draft().confirmed = false;
         }
     }
 }
@@ -330,6 +333,8 @@ pub struct Document {
     pub label: String,
     pub engine: Engine,
     file: Mutex<FileState>,
+    // The panel belongs to the window, even when another file replaces this one.
+    glossary_draft: Mutex<GlossaryDraft>,
     /// Saves and changes of document (opening a file, swapping, reading
     /// the file as the other language, pairing) run one at a time, so a
     /// save never records its path on a document swapped in meanwhile.
@@ -367,6 +372,7 @@ impl Document {
                 file: TextFile::untitled(String::new()),
                 ..FileState::default()
             }),
+            glossary_draft: Mutex::default(),
             save_lock: tokio::sync::Mutex::new(()),
             discard_confirmed: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
@@ -420,9 +426,24 @@ impl Document {
         self.file().unsaved()
     }
 
-    /// Closing or quitting must ask first.
+    pub(crate) fn glossary_draft(&self) -> MutexGuard<'_, GlossaryDraft> {
+        self.glossary_draft
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new page has no panel to answer an old request.
+    pub(crate) fn reset_glossary_draft(&self) {
+        let old = std::mem::take(&mut *self.glossary_draft());
+        if old.pending.is_some() {
+            self.withdraw_discards();
+        }
+    }
+
+    /// Closing requires approval for each unsaved file or glossary draft.
     pub fn needs_close_confirmation(&self) -> bool {
-        self.is_dirty() && !self.discard_confirmed.load(Ordering::SeqCst)
+        (self.is_dirty() && !self.discard_confirmed.load(Ordering::SeqCst))
+            || self.glossary_draft().needs_confirmation()
     }
 
     pub fn confirm_discard_on_close(&self) {
@@ -460,6 +481,7 @@ impl Document {
     /// the assistant's jobs and checks, builds.
     pub fn shut_down(&self) {
         self.shut_down.store(true, Ordering::SeqCst);
+        self.reset_glossary_draft();
         self.engine.stop();
         for (_, job) in self.assist.jobs().drain() {
             job.abort();
@@ -629,4 +651,5 @@ pub struct SavedView {
     /// the old one (its PDF leaves the new file out).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_in_root: Option<String>,
+    pub note_save_failed: bool,
 }

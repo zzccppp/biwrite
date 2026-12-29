@@ -9,7 +9,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use biwrite_core::{Direction, Mode, SegmentId};
+use biwrite_core::{Direction, GlossaryEntry, Mode, SegmentId};
 use biwrite_engine::{
     BatchOutput, BatchPartialFn, BoxFuture, EngineSettings, Fill, PartialFn, SegmentStatus,
     TokenUsage, TranslateError, TranslationOutput, TranslationRequest, Translator,
@@ -52,6 +52,51 @@ fn toy_harness(settings: EngineSettings) -> Harness {
 
 fn fills(h: &Harness) -> Vec<Fill> {
     h.sink.fills.lock().unwrap().clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bilingual_export_marks_standins() {
+    let h = harness(EngineSettings::default());
+    h.engine.set_auto_translate(false);
+    let source = "# Method\n\nWe measure the response time.";
+    h.engine.load(source.into(), Mode::Markdown);
+    h.engine.swap_keeping_untranslated(source.into()).unwrap();
+    let export = h.engine.bilingual_markdown();
+    assert_eq!(
+        export.text,
+        "# Method\n\n*（尚未翻译）*\n\nWe measure the response time.\n\n*（尚未翻译）*\n"
+    );
+    assert_eq!(export.missing, 2);
+    assert_eq!(h.engine.compose_target().unwrap(), source);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fills_cannot_change_markdown_structure() {
+    let outputs: [fn(&str) -> String; 4] = [
+        |_| "<!-- 我们测量响应时间。 -->".into(),
+        |_| "~~~\n我们测量响应时间。\n~~~".into(),
+        |_| "# 我们测量响应时间。".into(),
+        |_| "我们测量响应时间。\n<!--".into(),
+    ];
+    for output in outputs {
+        let h = harness(EngineSettings::default());
+        h.engine
+            .set_translator(Scripted::mapping(Duration::ZERO, output));
+        h.engine.set_auto_translate(false);
+        let source = "We measure the response time.\n\nA second paragraph.";
+        h.engine.load(source.into(), Mode::Markdown);
+        h.engine.swap_keeping_untranslated(source.into()).unwrap();
+        h.engine.set_auto_translate(true);
+        settle(&h.engine).await;
+        assert!(
+            fills(&h).is_empty(),
+            "invalid fill was sent: {:?}",
+            output("")
+        );
+        assert_eq!(h.engine.text(), source);
+        assert_eq!(h.engine.standins().len(), 2);
+        assert_eq!(h.engine.compose_target().unwrap(), source);
+    }
 }
 
 /// What the editor does with fills: each replaces its paragraph if the
@@ -133,6 +178,27 @@ async fn an_early_swap_fills_in_the_paragraphs_not_translated_yet() {
     assert!(all_translated(&h.engine));
     let back = h.engine.swap(filled).unwrap();
     assert_eq!(back.text, english);
+}
+
+/// A term added while the fills are on their way: they are asked for again
+/// with it, though the document is edited in the other language by now.
+#[tokio::test(start_paused = true)]
+async fn fills_on_their_way_follow_the_glossary() {
+    let (h, paras) = half_translated().await;
+    h.engine.swap_keeping_untranslated(join(&paras)).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = h.translator.requests().len();
+    let term = GlossaryEntry::new("Paragraph", Some("段落"));
+    h.engine.set_glossary(vec![term.clone()]);
+    settle(&h.engine).await;
+    let again: Vec<_> = h.translator.requests().split_off(before);
+    let again: Vec<_> = again
+        .iter()
+        .filter(|r| r.direction == Direction::EnZh)
+        .collect();
+    assert_eq!(again.len(), 2, "both fills are sent again");
+    assert!(again.iter().all(|r| r.glossary == [term.clone()]));
+    assert_eq!(fills(&h).len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

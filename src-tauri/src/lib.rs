@@ -1,6 +1,7 @@
 //! BiWrite desktop app: wires the engine to Tauri (commands, events, dialogs).
 
 mod assist_commands;
+mod ccauth;
 mod clipboard;
 mod commands;
 mod disk_commands;
@@ -195,6 +196,11 @@ pub fn run() {
             squeeze_commands::spawn_keeper(app.handle().clone());
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                page_started(webview);
+            }
+        })
         .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
             commands::get_session,
@@ -223,6 +229,10 @@ pub fn run() {
             disk_commands::adopt_disk,
             disk_commands::reopen_file,
             disk_commands::reload_mirror,
+            ccauth::ccauth_scan,
+            ccauth::ccauth_import,
+            ccauth::ccauth_cancel,
+            ccauth::ccauth_link,
             settings_commands::get_settings,
             settings_commands::save_provider,
             settings_commands::delete_provider,
@@ -257,6 +267,10 @@ pub fn run() {
             storage_commands::clear_cache,
             storage_commands::reveal_logs,
             glossary_commands::get_glossary,
+            glossary_commands::close_glossary,
+            glossary_commands::set_glossary_dirty,
+            glossary_commands::acknowledge_glossary_close,
+            glossary_commands::answer_glossary_close,
             glossary_commands::save_glossary,
             glossary_commands::import_glossary,
             glossary_commands::export_glossary,
@@ -294,6 +308,9 @@ pub fn run() {
             latex_commands::latex_choose_bin,
             latex_commands::latex_reset_bin,
             latex_commands::latex_project,
+            latex_commands::latex_files,
+            latex_commands::latex_reveal_file,
+            paper_view::latex_sources,
             latex_commands::latex_open,
             latex_commands::latex_open_folder,
             latex_commands::latex_compile,
@@ -325,6 +342,7 @@ pub fn run() {
             pairing::write_mirror,
             updater::list_releases,
             updater::install_release,
+            updater::update_progress,
             updater::relaunch,
             settings_commands::set_check_updates,
             settings_commands::set_keep_alive,
@@ -407,6 +425,16 @@ fn open_cache(app: &App) -> (Arc<dyn TranslationCache>, Option<PathBuf>) {
     }
 }
 
+/// A reload can skip Svelte's teardown. Clear the old panel before the
+/// new page starts making requests, even if its initialization fails.
+fn page_started<R: Runtime>(webview: &tauri::Webview<R>) {
+    if let Some(state) = webview.try_state::<Arc<AppState>>()
+        && let Some(doc) = state.document(webview.label())
+    {
+        doc.reset_glossary_draft();
+    }
+}
+
 /// Closing the last window shown hides it in the tray (the setting);
 /// closing a window asks first about its unsaved changes. A window gone
 /// takes its document along, its work stopped.
@@ -436,27 +464,73 @@ fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     let to_tray = !others_shown
         && state.settings().close_to_tray
         && window.try_state::<tray::Tray>().is_some();
+    close_requested(window, to_tray, || api.prevent_close());
+}
+
+fn close_requested<R: Runtime>(window: &Window<R>, to_tray: bool, prevent: impl FnOnce()) {
     if to_tray {
-        api.prevent_close();
+        prevent();
         tray::hide_window(window);
         return;
     }
+    let state = window.state::<Arc<AppState>>();
     let Some(doc) = state.document(window.label()) else {
         return;
     };
-    if !doc.needs_close_confirmation() {
+    if glossary_commands::focus_pending(window.app_handle(), &doc, false) {
+        prevent();
         return;
     }
-    api.prevent_close();
-    let target = window.clone();
-    files::ask_discard(window.app_handle(), Some(window), &[], move |discard| {
-        if discard {
-            doc.confirm_discard_on_close();
-            if let Err(e) = target.destroy() {
-                log::error!("failed to close window: {e}");
-            }
+    // A fresh window close cannot use a provisional answer given to Quit
+    // while another document's native dialog is still open.
+    doc.glossary_draft().confirmed = false;
+    if doc.needs_close_confirmation() {
+        prevent();
+        finish_close(window);
+    }
+}
+
+/// Recheck the document after the panel answers, and vice versa.
+fn finish_close<R: Runtime>(window: &Window<R>) {
+    let state = window.state::<Arc<AppState>>();
+    let Some(doc) = state.document(window.label()) else {
+        return;
+    };
+    if doc.glossary_draft().needs_confirmation() {
+        glossary_commands::ask_to_close(window.app_handle(), &doc, false);
+        return;
+    }
+    if !doc.needs_close_confirmation() {
+        if let Err(e) = window.destroy() {
+            doc.withdraw_discards();
+            log::error!("failed to close window: {e}");
         }
-    });
+        return;
+    }
+    let target = window.clone();
+    files::ask_discard(
+        window.app_handle(),
+        Some(window),
+        files::Unsaved::Documents(&[]),
+        move |discard| {
+            if discard {
+                doc.confirm_discard_on_close();
+                finish_close(&target);
+            } else {
+                doc.withdraw_discards();
+            }
+        },
+    );
+}
+
+fn exit_requested<R: Runtime>(app: &AppHandle<R>, prevent: impl FnOnce()) {
+    if app
+        .try_state::<Arc<AppState>>()
+        .is_some_and(|s| s.needs_quit_confirmation())
+    {
+        prevent();
+        tray::quit_app(app);
+    }
 }
 
 /// Ask before quitting (e.g. Cmd+Q) with unsaved changes, with the window
@@ -464,15 +538,7 @@ fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 /// a hidden window back.
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
-        RunEvent::ExitRequested { api, .. } => {
-            if app
-                .try_state::<Arc<AppState>>()
-                .is_some_and(|s| s.needs_quit_confirmation())
-            {
-                api.prevent_exit();
-                tray::quit_app(app);
-            }
-        }
+        RunEvent::ExitRequested { api, .. } => exit_requested(app, || api.prevent_exit()),
         // Finder's Open With, a file dropped on the Dock icon, `open -a`.
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {

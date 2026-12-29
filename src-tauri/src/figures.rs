@@ -6,7 +6,7 @@
 //! `.biwrite` folder; a save writes the ones its text includes next to the
 //! document's other figures, never over a file that is there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -243,12 +243,15 @@ pub(crate) struct Made {
 /// Figures waiting for a save, and what figure jobs made.
 #[derive(Default)]
 pub struct FigureStore {
-    waiting: Mutex<Vec<Waiting>>,
+    /// By the document they are for (`None`: not saved yet, see [`owner`]).
+    waiting: Mutex<HashMap<Option<PathBuf>, Vec<Waiting>>>,
+    /// File stems of figures being made.
+    reserved: Mutex<HashSet<String>>,
     made: Mutex<HashMap<u64, Made>>,
 }
 
 impl FigureStore {
-    fn waiting(&self) -> MutexGuard<'_, Vec<Waiting>> {
+    fn waiting(&self) -> MutexGuard<'_, HashMap<Option<PathBuf>, Vec<Waiting>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -256,16 +259,11 @@ impl FigureStore {
         self.made.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Another document is open: the figures of the last one go.
-    pub(crate) fn clear(&self) {
-        self.waiting().clear();
-        self.made().clear();
-    }
-
-    /// Keep `figure` until a save includes it (in place of one with the
-    /// same reference).
-    pub(crate) fn wait(&self, figure: Waiting) {
-        let mut w = self.waiting();
+    /// Keep `figure` of the document `source` until a save includes it (in
+    /// place of one with the same reference).
+    pub(crate) fn wait(&self, source: Option<&Path>, figure: Waiting) {
+        let mut waiting = self.waiting();
+        let w = waiting.entry(owner(source)).or_default();
         w.retain(|f| f.reference != figure.reference);
         w.push(figure);
     }
@@ -273,17 +271,18 @@ impl FigureStore {
     /// A file name is taken: waiting, or on disk in `dir`.
     pub(crate) fn taken(&self, dir: Option<&Path>, relative: &str) -> bool {
         self.waiting()
-            .iter()
+            .values()
+            .flatten()
             .any(|f| f.files.iter().any(|(p, _)| p == relative))
             || dir.is_some_and(|d| biwrite_latex::clean(&d.join(relative)).exists())
     }
 
-    /// `text` as a build of unsaved text reads it: each waiting figure it
+    /// `text` of `source` as a build of unsaved text reads it: each waiting figure it
     /// includes is copied to the project's `.biwrite` folder (`project`)
     /// and named there instead. Lines stay as they are.
-    pub(crate) fn staged(&self, project: &Path, text: &str) -> String {
+    pub(crate) fn staged(&self, source: Option<&Path>, project: &Path, text: &str) -> String {
         let mut out = text.to_owned();
-        for figure in self.waiting().iter() {
+        for figure in self.waiting().get(&owner(source)).into_iter().flatten() {
             let Some((path, bytes)) = figure.pdf() else {
                 continue;
             };
@@ -305,19 +304,27 @@ impl FigureStore {
         out
     }
 
-    /// Write the waiting figures `text` includes, relative to `root_dir`,
-    /// never over a file that is there. The files written, and those left
-    /// because a file of that name appeared meanwhile.
-    pub(crate) fn save(&self, root_dir: &Path, text: &str) -> (Vec<String>, Vec<String>) {
+    /// Write the waiting figures of `source` that its `text` includes,
+    /// relative to `root_dir`, never over a file that is there. The files
+    /// written, and those that could not be, which wait for the next save.
+    pub(crate) fn save(
+        &self,
+        source: Option<&Path>,
+        root_dir: &Path,
+        text: &str,
+    ) -> (Vec<String>, Vec<String>) {
         let mut written = Vec::new();
         let mut kept = Vec::new();
         let mut waiting = self.waiting();
         let included = code(text);
-        waiting.retain(|figure| {
+        let Some(waiting) = waiting.get_mut(&owner(source)) else {
+            return (written, kept);
+        };
+        waiting.retain_mut(|figure| {
             if !included.contains(&figure.reference) {
                 return true;
             }
-            for (relative, bytes) in &figure.files {
+            figure.files.retain(|(relative, bytes)| {
                 let target = biwrite_latex::clean(&root_dir.join(relative));
                 let made = target
                     .parent()
@@ -328,20 +335,60 @@ impl FigureStore {
                             .write(true)
                             .create_new(true)
                             .open(&target)?;
-                        f.write_all(bytes)
+                        let result = f.write_all(bytes);
+                        drop(f);
+                        if result.is_err() {
+                            // Half written, it would be in the way next time.
+                            let _ = std::fs::remove_file(&target);
+                        }
+                        result
                     });
                 match made {
-                    Ok(()) => written.push(relative.clone()),
+                    Ok(()) => {
+                        written.push(relative.clone());
+                        false
+                    }
                     Err(e) => {
                         log::warn!("{} not written: {e}", target.display());
                         kept.push(relative.clone());
+                        true
                     }
                 }
-            }
-            false
+            });
+            !figure.files.is_empty()
         });
         (written, kept)
     }
+
+    /// `source` was saved as `dest` with this `text`: the waiting figures it
+    /// includes go with it (all of them from a document never saved before).
+    pub(crate) fn saved_as(&self, source: Option<&Path>, dest: &Path, text: &str) {
+        let (source, dest) = (owner(source), owner(Some(dest)));
+        if source == dest {
+            return;
+        }
+        let included = code(text);
+        let mut waiting = self.waiting();
+        let Some(figures) = waiting.get_mut(&source) else {
+            return;
+        };
+        let mut moved = Vec::new();
+        figures.retain(|figure| {
+            if source.is_none() || included.contains(&figure.reference) {
+                moved.push(figure.clone());
+                false
+            } else {
+                true
+            }
+        });
+        waiting.entry(dest).or_default().extend(moved);
+    }
+}
+
+/// A document as [`FigureStore`] tells it from others: one path however it
+/// was opened.
+fn owner(source: Option<&Path>) -> Option<PathBuf> {
+    source.map(crate::latex_commands::canonical)
 }
 
 /// The LibreOffice program, when it is installed.
@@ -478,14 +525,15 @@ pub(crate) fn environment(
 }
 
 /// The file stem for an answer: its name, else from the caption, with the
-/// document's prefix, free in `dir` (`-2`, `-3`… when taken).
-pub(crate) fn free_stem(
-    store: &FigureStore,
+/// document's prefix, free in `dir` (`-2`, `-3`… when taken, by a figure
+/// being made as well).
+pub(crate) fn free_name<'a>(
+    store: &'a FigureStore,
     place: &Place,
     root_dir: Option<&Path>,
     answer: &FigureAnswer,
     extension: &str,
-) -> String {
+) -> FreeName<'a> {
     let mut base = file_stem(&answer.name);
     if base.is_empty() {
         base = file_stem(
@@ -506,6 +554,10 @@ pub(crate) fn free_stem(
         base.trim_start_matches(&place.stem_prefix)
     );
     let mut n = 1;
+    let mut reserved = store
+        .reserved
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     loop {
         let stem = if n == 1 {
             base.clone()
@@ -513,10 +565,30 @@ pub(crate) fn free_stem(
             format!("{base}-{n}")
         };
         let relative = format!("{}{stem}.{extension}", place.dir);
-        if !store.taken(root_dir, &relative) {
-            return stem;
+        if !reserved.contains(&stem)
+            && !store.taken(root_dir, &relative)
+            && !store.taken(root_dir, &format!("{}{stem}.pptx", place.dir))
+        {
+            reserved.insert(stem.clone());
+            return FreeName { store, stem };
         }
         n += 1;
+    }
+}
+
+/// A file stem no other figure takes while this is kept.
+pub(crate) struct FreeName<'a> {
+    store: &'a FigureStore,
+    pub(crate) stem: String,
+}
+
+impl Drop for FreeName<'_> {
+    fn drop(&mut self) {
+        self.store
+            .reserved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.stem);
     }
 }
 

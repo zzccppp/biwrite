@@ -287,6 +287,10 @@ struct Parser<'a> {
     /// Zero cost on balanced documents; guarantees O(N) recovery on unclosed `{`
     /// so half-typed `\textbf{foo` never swallows subsequent paragraphs.
     unmatched_lbraces: Option<HashSet<usize>>,
+    /// `[` byte offsets already tried as an argument with blank lines and
+    /// found unclosed: tried once, or each one inside another would double
+    /// the work.
+    unclosed_brackets: HashSet<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -299,6 +303,7 @@ impl<'a> Parser<'a> {
             no_close_double_dollar_until: 0,
             no_close_math_bracket_until: 0,
             unmatched_lbraces: None,
+            unclosed_brackets: HashSet::new(),
         }
     }
 
@@ -961,7 +966,7 @@ impl<'a> Parser<'a> {
             };
         }
         let Some(close_start) = find_display_math_end(self.source, open.end, b"$$") else {
-            self.no_close_double_dollar_until = self.source.len();
+            self.no_close_double_dollar_until = paragraph_end(self.source, open.end);
             return CstNode {
                 range: open,
                 kind: CstNodeKind::Token(TokenKind::DoubleDollar),
@@ -1001,7 +1006,7 @@ impl<'a> Parser<'a> {
             };
         }
         let Some(close_start) = find_display_math_end(self.source, open.end, b"\\]") else {
-            self.no_close_math_bracket_until = self.source.len();
+            self.no_close_math_bracket_until = paragraph_end(self.source, open.end);
             return CstNode {
                 range: open,
                 kind: CstNodeKind::Token(TokenKind::MathBracketOpen),
@@ -2158,7 +2163,26 @@ impl<'a> Parser<'a> {
 
     /// Try to parse `[ ... ]` with nested `{...}` and `[...]` balanced.
     /// Returns `None` and rewinds on failure.
-    fn try_parse_bracket_group_inner(&mut self, depth: usize, allow_blank: bool) -> Option<CstNode> {
+    fn try_parse_bracket_group_inner(
+        &mut self,
+        depth: usize,
+        allow_blank: bool,
+    ) -> Option<CstNode> {
+        if !allow_blank {
+            return self.read_bracket_group(depth, false);
+        }
+        let open = self.lexer.pos();
+        if self.unclosed_brackets.contains(&open) {
+            return None;
+        }
+        let group = self.read_bracket_group(depth, true);
+        if group.is_none() {
+            self.unclosed_brackets.insert(open);
+        }
+        group
+    }
+
+    fn read_bracket_group(&mut self, depth: usize, allow_blank: bool) -> Option<CstNode> {
         let saved = self.lexer.pos();
         let open_tok = self.lexer.next_token()?;
         if open_tok.kind != TokenKind::LBracket {
@@ -2733,6 +2757,15 @@ fn find_math_seq_end(
 fn find_display_math_end(source: &str, from: usize, close: &[u8]) -> Option<usize> {
     find_math_seq_end(source, from, close, true)
         .or_else(|| find_math_seq_end(source, from, close, false))
+}
+
+/// Where the paragraph `from` is in ends: at the next blank line, else at
+/// the end.
+fn paragraph_end(source: &str, from: usize) -> usize {
+    let b = source.as_bytes();
+    (from..b.len())
+        .find(|&k| b[k] == b'\n' && blank_line_after_newline(b, k))
+        .unwrap_or(b.len())
 }
 
 fn blank_line_after_newline(b: &[u8], nl: usize) -> bool {

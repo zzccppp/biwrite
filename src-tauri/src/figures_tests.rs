@@ -90,6 +90,38 @@ fn the_environment_includes_the_file_with_a_caption_and_a_label() {
     ), "{export}");
 }
 
+/// Two figures made at once with the same name each get a file of their own.
+#[test]
+fn figures_made_at_once_take_different_names() {
+    let dir = temp("overlap");
+    let store = FigureStore::default();
+    let p = place("", "", None);
+    let answer = FigureAnswer {
+        name: "plot".into(),
+        ..Default::default()
+    };
+    let a = free_name(&store, &p, Some(&dir), &answer, "pdf");
+    let b = free_name(&store, &p, Some(&dir), &answer, "pdf");
+    let paths = [
+        (format!("{}{}.pdf", p.dir, b.stem), 2),
+        (format!("{}{}.pdf", p.dir, a.stem), 1),
+    ];
+    for (path, byte) in &paths {
+        store.wait(
+            None,
+            Waiting {
+                reference: path.clone(),
+                files: vec![(path.clone(), vec![*byte])],
+            },
+        );
+    }
+    for (path, byte) in paths {
+        store.save(None, &dir, &format!("\\includegraphics{{{path}}}"));
+        assert_eq!(std::fs::read(dir.join(path)).unwrap(), [byte]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_free_name_comes_from_the_answer_and_skips_taken_ones() {
     let dir = temp("names");
@@ -106,15 +138,18 @@ fn a_free_name_comes_from_the_answer_and_skips_taken_ones() {
         ..FigureAnswer::default()
     };
     assert_eq!(
-        free_stem(&store, &p, Some(&dir), &answer, "pdf"),
+        free_name(&store, &p, Some(&dir), &answer, "pdf").stem,
         "paired-runs-2"
     );
-    store.wait(Waiting {
-        reference: "figures/paired-runs-2.pdf".into(),
-        files: vec![("figures/paired-runs-2.pdf".into(), b"pdf".to_vec())],
-    });
+    store.wait(
+        None,
+        Waiting {
+            reference: "figures/paired-runs-2.pdf".into(),
+            files: vec![("figures/paired-runs-2.pdf".into(), b"pdf".to_vec())],
+        },
+    );
     assert_eq!(
-        free_stem(&store, &p, Some(&dir), &answer, "pdf"),
+        free_name(&store, &p, Some(&dir), &answer, "pdf").stem,
         "paired-runs-3"
     );
     // No name: from the caption; the document's prefix in front.
@@ -127,7 +162,7 @@ fn a_free_name_comes_from_the_answer_and_skips_taken_ones() {
         ..FigureAnswer::default()
     };
     assert_eq!(
-        free_stem(&store, &fig, Some(&dir), &from_caption, "pdf"),
+        free_name(&store, &fig, Some(&dir), &from_caption, "pdf").stem,
         "fig_the-paired-runs-of"
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -139,20 +174,26 @@ fn waiting_figures_are_built_from_biwrite_and_saved_where_they_belong() {
     let project = top.join("en");
     std::fs::create_dir_all(&project).unwrap();
     let store = FigureStore::default();
-    store.wait(Waiting {
-        reference: "\\figdir fig_a.pdf".into(),
-        files: vec![
-            ("../figures/fig_a.pdf".into(), b"%PDF-a".to_vec()),
-            ("../figures/fig_a.pptx".into(), b"PK-a".to_vec()),
-        ],
-    });
-    store.wait(Waiting {
-        reference: "\\figdir fig_b.pdf".into(),
-        files: vec![("../figures/fig_b.pdf".into(), b"%PDF-b".to_vec())],
-    });
+    store.wait(
+        None,
+        Waiting {
+            reference: "\\figdir fig_a.pdf".into(),
+            files: vec![
+                ("../figures/fig_a.pdf".into(), b"%PDF-a".to_vec()),
+                ("../figures/fig_a.pptx".into(), b"PK-a".to_vec()),
+            ],
+        },
+    );
+    store.wait(
+        None,
+        Waiting {
+            reference: "\\figdir fig_b.pdf".into(),
+            files: vec![("../figures/fig_b.pdf".into(), b"%PDF-b".to_vec())],
+        },
+    );
     // A build of unsaved text reads the copy in .biwrite; lines stay.
     let text = "x\n\\includegraphics{\\figdir fig_a.pdf}\ny\n";
-    let staged = store.staged(&project, text);
+    let staged = store.staged(None, &project, text);
     assert_eq!(
         staged,
         "x\n\\includegraphics{.biwrite/figures/fig_a.pdf}\ny\n"
@@ -170,7 +211,7 @@ fn waiting_figures_are_built_from_biwrite_and_saved_where_they_belong() {
     std::fs::create_dir_all(top.join("figures")).unwrap();
     std::fs::write(top.join("figures/fig_a.pptx"), b"mine").unwrap();
     let saved = "\\includegraphics{\\figdir fig_a.pdf}\n% \\includegraphics{\\figdir fig_b.pdf}\n";
-    let (written, kept) = store.save(&project, saved);
+    let (written, kept) = store.save(None, &project, saved);
     assert_eq!(written, ["../figures/fig_a.pdf"]);
     assert_eq!(kept, ["../figures/fig_a.pptx"]);
     assert_eq!(
@@ -186,6 +227,37 @@ fn waiting_figures_are_built_from_biwrite_and_saved_where_they_belong() {
     assert!(store.taken(None, "../figures/fig_b.pdf"));
     assert!(!store.taken(None, "../figures/fig_a.pdf"));
     std::fs::remove_dir_all(&top).unwrap();
+}
+
+/// A figure's file that could not be written waits for the next save, the
+/// one written does not.
+#[test]
+fn a_figure_file_not_written_waits_for_the_next_save() {
+    let dir = temp("retry-figure");
+    let store = FigureStore::default();
+    let pdf = "figures/plot.pdf";
+    let pptx = "figures/plot.pptx";
+    let text = format!("\\includegraphics{{{pdf}}}");
+    store.wait(
+        None,
+        Waiting {
+            reference: pdf.into(),
+            files: vec![
+                (pdf.into(), b"pdf".to_vec()),
+                (pptx.into(), b"pptx".to_vec()),
+            ],
+        },
+    );
+    std::fs::create_dir_all(dir.join("figures")).unwrap();
+    std::fs::write(dir.join(pptx), b"existing").unwrap();
+    assert_eq!(
+        store.save(None, &dir, &text),
+        (vec![pdf.into()], vec![pptx.into()])
+    );
+    std::fs::remove_file(dir.join(pptx)).unwrap();
+    assert_eq!(store.save(None, &dir, &text), (vec![pptx.into()], vec![]));
+    assert_eq!(std::fs::read(dir.join(pptx)).unwrap(), b"pptx");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
