@@ -31,6 +31,8 @@ pub const EVENT_OPENED: &str = "document-opened";
 pub struct Pending(Mutex<Vec<PathBuf>>);
 
 impl Pending {
+    /// Only macOS sends files this way.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn add(&self, paths: Vec<PathBuf>) {
         self.0
             .lock()

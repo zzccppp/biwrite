@@ -127,13 +127,14 @@ async fn make(
         Some(p.dir.clone()),
     );
     let packages = crate::latex_commands::document_packages(state, &text);
+    let path = state.file().path.clone();
     make_figure(
         state,
         model,
         id,
         format,
         place,
-        state.file().path.clone(),
+        path,
         packages.as_ref(),
         reply,
         TokenUsage::default(),

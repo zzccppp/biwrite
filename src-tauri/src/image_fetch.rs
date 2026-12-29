@@ -184,7 +184,7 @@ pub(crate) fn missing(dir: &Path, root_text: &str, text: &str) -> Vec<MissingIma
         .filter(|name| stays_inside(name))
         .filter(|name| !looked.iter().any(|f| f.join(name).exists()))
         .filter_map(|name| {
-            let url = address_of(&name, &names, &urls)?;
+            let url = address_of(name, &names, &urls)?;
             Some(MissingImage {
                 file: name.trim_start_matches("./").to_owned(),
                 url: url.to_owned(),

@@ -120,11 +120,11 @@ impl Exhibits {
             }
             None => {
                 shown.pinned = false;
-                let free = (1..)
-                    .map(|n| format!("{PREFIX}{n}"))
-                    .find(|label| !shelf.windows.contains_key(label))
-                    .expect("a free label");
-                (free, true)
+                let mut n = 1;
+                while shelf.windows.contains_key(&format!("{PREFIX}{n}")) {
+                    n += 1;
+                }
+                (format!("{PREFIX}{n}"), true)
             }
         };
         let owner = owner.to_owned();
@@ -463,6 +463,7 @@ pub struct Shown {
 /// Show a figure or table: in a window of its own (`popout`), else in the
 /// window that asks.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn exhibit_show(
     app: AppHandle,
     window: WebviewWindow,
