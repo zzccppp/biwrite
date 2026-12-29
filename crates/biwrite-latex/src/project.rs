@@ -304,6 +304,13 @@ fn backup_name(name: &str, directory: bool) -> bool {
     })
 }
 
+/// A project file in a backup or draft folder, or named as a backup.
+pub fn is_backup(rel: &Path) -> bool {
+    let mut names: Vec<_> = rel.iter().map(|n| n.to_string_lossy()).collect();
+    let file = names.pop();
+    names.iter().any(|name| backup_name(name, true)) || file.is_some_and(|f| backup_name(&f, false))
+}
+
 fn paper_file(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;

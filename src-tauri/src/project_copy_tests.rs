@@ -188,7 +188,7 @@ async fn the_translation_is_exported_with_the_files() {
     settle(&state).await;
     let document = state.engine.document();
     let (name, body, _) =
-        crate::latex_commands::translation_tex(&state, EN.to_owned(), document).unwrap();
+        crate::latex_commands::translation_tex(&state, EN.to_owned(), document, true).unwrap();
     assert_eq!(name, "paper_zh.tex");
     let bundle = paper_bundle(&state, EN).await.unwrap();
     let dest = root.join("export");

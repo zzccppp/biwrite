@@ -528,6 +528,9 @@ pub struct ProjectView {
     pub engine: Engine,
     /// The project's `.tex` files, relative to the folder.
     pub files: Vec<String>,
+    /// Those of `files` in backup and draft folders, or named as backups,
+    /// that the paper does not include.
+    pub aside: Vec<String>,
 }
 
 #[tauri::command]
@@ -539,18 +542,29 @@ pub async fn latex_project(state: Doc) -> CommandResult<Option<ProjectView>> {
     state.engine.set_preamble(Some(preamble));
     let canon_dir = canonical(&p.dir);
     let dir = canon_dir.clone();
-    let files = tokio::task::spawn_blocking(move || latex::tex_files(&dir))
-        .await
-        .map_err(|e| CommandError::Task(e.to_string()))?;
+    let text = state.engine.text();
+    let (files, aside, p) = tokio::task::spawn_blocking(move || {
+        let files: Vec<String> = latex::tex_files(&dir)
+            .iter()
+            .filter_map(|f| relative(&canonical(f), &dir))
+            .collect();
+        let mut aside = files.clone();
+        aside.retain(|f| latex::project::is_backup(Path::new(f)));
+        if !aside.is_empty() {
+            let used = crate::paper_view::sources(&p, &text).files;
+            aside.retain(|f| used.iter().all(|u| u.file != *f));
+        }
+        (files, aside, p)
+    })
+    .await
+    .map_err(|e| CommandError::Task(e.to_string()))?;
     Ok(Some(ProjectView {
         folder: canon_dir.display().to_string(),
         root: relative(&p.root, &canon_dir).unwrap_or_default(),
         current: relative(&p.path, &canon_dir).unwrap_or_default(),
         engine: latex::engine_for(&p.root_text),
-        files: files
-            .iter()
-            .filter_map(|f| relative(&canonical(f), &canon_dir))
-            .collect(),
+        files,
+        aside,
     }))
 }
 
@@ -1554,9 +1568,7 @@ pub(crate) async fn check_mirror_files(
     {
         for e in &mut errors {
             let in_root = e.file.as_deref().is_none_or(|f| f == root_rel);
-            if in_root
-                && let Some(l) = e.line
-            {
+            if in_root && let Some(l) = e.line {
                 if l > begin_line + added_lines {
                     e.line = Some(l - added_lines);
                 } else if l >= begin_line {
@@ -2095,20 +2107,6 @@ fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// `paper_zh` → `paper`: the name of a Chinese file without its language tag.
-fn without_chinese_tag(stem: &str) -> &str {
-    ["_zh", "-zh", ".zh", "_cn", "-cn", "_chinese"]
-        .iter()
-        .find_map(|tag| {
-            stem.len()
-                .checked_sub(tag.len())
-                .filter(|&at| stem.is_char_boundary(at) && stem[at..].eq_ignore_ascii_case(tag))
-                .map(|at| &stem[..at])
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or(stem)
-}
-
 /// The language of the edited text.
 fn source_lang(direction: Direction) -> Lang {
     match direction {
@@ -2287,7 +2285,7 @@ pub async fn latex_export_tex(
     text: String,
     document: u64,
 ) -> CommandResult<Option<String>> {
-    let (name, body, root_dir) = translation_tex(&state, text, document)?;
+    let (name, body, root_dir) = translation_tex(&state, text, document, true)?;
     let dir = root_dir.or_else(|| {
         state
             .file()
@@ -2356,13 +2354,14 @@ pub async fn latex_save_flat(
 }
 
 /// The file name and text of the translation [`latex_export_tex`] writes.
-/// In a project of several files it is the whole paper in one file (see
+/// In a project of several files it is the `whole` paper in one file (see
 /// [`flat_paper`]), named after the root and meant for the root's folder,
-/// which comes third.
+/// which comes third; else the open file alone.
 pub(crate) fn translation_tex(
     state: &Document,
     text: String,
     document: u64,
+    whole: bool,
 ) -> CommandResult<(String, String, Option<PathBuf>)> {
     if let Some(pair) = state.file().pair.as_ref() {
         return Err(fail(format!(
@@ -2382,7 +2381,9 @@ pub(crate) fn translation_tex(
         state.engine.compose_mirror().text
     };
     let toward = state.file().home;
-    let whole = flat_paper(state, &translated, Some(toward))
+    let whole = whole
+        .then(|| flat_paper(state, &translated, Some(toward)))
+        .flatten()
         .and_then(|paper| project(state).ok().map(|p| (paper, p.root)));
     let stem_of = |path: &Path| {
         path.file_stem()
@@ -2415,10 +2416,7 @@ pub(crate) fn translation_tex(
     // The whole paper is no version of the root (which `main_zh.tex` would
     // be), but of `main-merged.tex`, what Save as one .tex writes.
     let merged = if root_dir.is_some() { "-merged" } else { "" };
-    let name = match target {
-        Lang::Zh => format!("{stem}{merged}_zh.tex"),
-        Lang::En => format!("{}{merged}_en.tex", without_chinese_tag(&stem)),
-    };
+    let name = crate::pairing::translation_stem(&stem, merged, target == Lang::Zh) + ".tex";
     Ok((name, body, root_dir))
 }
 

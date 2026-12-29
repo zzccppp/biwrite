@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ancestors, buildFileTree, loadHidden, resolveInclude, saveHidden } from "./fileTree.ts";
+import { ancestors, buildFileTree, choosable, loadHidden, resolveInclude, saveHidden } from "./fileTree.ts";
+import type { ProjectView } from "./types.ts";
 
 const project = { root: "main.tex", current: "text/a.tex", files: ["main.tex", "text/a.tex", "_old/extra.tex"] };
 
@@ -64,4 +65,12 @@ test("hidden folders persist per project and invalid entries and inaccessible st
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+test("the file chooser leaves out what the tree does, never the open or main file", () => {
+  const all = { ...project, files: ["main.tex", "text/a.tex", "text/b.tex", "_old/extra.tex", "_old/more.tex"], aside: ["_old/extra.tex", "_old/more.tex"] } as unknown as ProjectView;
+  assert.deepEqual(choosable(all, false, ["text"]), all.files);
+  assert.deepEqual(choosable(all, true, []), ["main.tex", "text/a.tex", "text/b.tex"]);
+  assert.deepEqual(choosable(all, true, ["text"]), ["main.tex", "text/a.tex"]);
+  assert.deepEqual(choosable({ ...all, current: "_old/more.tex" }, true, ["text"]), ["main.tex", "_old/more.tex"]);
 });

@@ -134,6 +134,114 @@ async fn a_manual_pair_is_forgotten_from_either_side() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The translation saved as a file of its own, under any name, is the pair
+/// at once, takes later edits, and is found again when either is opened.
+#[tokio::test]
+async fn a_saved_translation_is_paired_from_then_on() {
+    let (dir, en_path, zh_path) = project("save-translation", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en_path, &zh_path);
+    pairing::close_mirror(state.clone()).await.unwrap();
+    std::fs::remove_file(&zh_path).unwrap();
+    let dest = dir.join("my translation.tex");
+    let document = state.engine.document();
+    let write = |text: &str, document, to: &Path| {
+        let (state, text) = (state.clone(), text.to_owned());
+        let (path, to) = (en_path.clone(), to.to_owned());
+        async move { pairing::write_translation(&state, text, document, path, to).await }
+    };
+    assert!(write(EN, document, &en_path).await.is_err());
+    assert_eq!(std::fs::read_to_string(&en_path).unwrap(), EN);
+    let view = write(EN, document, &dest).await.unwrap();
+    let pair = view.pair.unwrap();
+    assert_eq!(
+        (pair.name.as_str(), pair.dirty),
+        ("my translation.tex", false)
+    );
+    assert_eq!(pair.paired, pair.units);
+    assert_eq!(view.text, EN);
+    let written = std::fs::read_to_string(&dest).unwrap();
+    assert_eq!(changed_units(&written, ZH), Vec::<usize>::new());
+    assert!(!state.is_dirty());
+
+    // An edit reaches it with the next save.
+    let edited = EN.replace("in three steps", "in three short steps");
+    state.engine.update(edited.clone());
+    settle(&state).await;
+    let saved = write_document(&state, en_path.clone(), edited.clone(), None)
+        .await
+        .unwrap();
+    assert!(saved.mirror.unwrap().written);
+    let after = std::fs::read_to_string(&dest).unwrap();
+    assert_eq!(changed_units(&written, &after).len(), 1);
+
+    for path in [dest.clone(), en_path] {
+        let view = crate::commands::open_path(&state, path).await.unwrap();
+        assert!(view.pair.is_some(), "paired when opened again");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A paragraph not translated yet is in the saved translation as it is, and
+/// its translation takes its place once there.
+#[tokio::test]
+async fn a_saved_translation_takes_what_was_still_missing() {
+    let (dir, en_path, zh_path) = project("save-translation-early", EN, ZH);
+    let state = app_state(&dir);
+    open_pair(&state, &en_path, &zh_path);
+    pairing::close_mirror(state.clone()).await.unwrap();
+    std::fs::remove_file(&zh_path).unwrap();
+    state.engine.set_auto_translate(false);
+    let edited = EN.replace("in three steps", "in three short steps");
+    state.engine.update(edited.clone());
+    write_document(&state, en_path.clone(), edited.clone(), None)
+        .await
+        .unwrap();
+    let document = state.engine.document();
+    let view = pairing::write_translation(
+        &state,
+        edited.clone(),
+        document,
+        en_path.clone(),
+        zh_path.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(view.pair.unwrap().dirty, "it waits for one paragraph");
+    let early = std::fs::read_to_string(&zh_path).unwrap();
+    assert!(early.contains("in three short steps"), "{early}");
+    state.engine.set_auto_translate(true);
+    settle(&state).await;
+    let done = pairing::write_mirror(state.clone(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(done.written);
+    let late = std::fs::read_to_string(&zh_path).unwrap();
+    assert!(!late.contains("in three short steps"), "{late}");
+    assert_eq!(changed_units(&early, &late).len(), 1);
+    assert_eq!(std::fs::read_to_string(&en_path).unwrap(), edited);
+    assert!(!state.is_dirty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With nothing translated there is no file and no pair.
+#[tokio::test]
+async fn an_untranslated_document_has_no_translation_to_save() {
+    let (dir, en_path, zh_path) = project("save-translation-none", EN, ZH);
+    std::fs::remove_file(&zh_path).unwrap();
+    let state = app_state(&dir);
+    state.engine.set_auto_translate(false);
+    pairing::open(&state, en_path.clone(), read(&en_path), None);
+    let document = state.engine.document();
+    let result =
+        pairing::write_translation(&state, EN.into(), document, en_path, zh_path.clone()).await;
+    assert!(result.is_err());
+    assert!(!zh_path.exists());
+    assert!(state.file().pair.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Save As whose document note cannot be stored still moves the pair.
 #[tokio::test]
 async fn a_note_not_saved_does_not_stop_the_pair_from_moving() {
@@ -310,9 +418,10 @@ async fn the_translated_tex_sends_what_waits() {
     state.engine.update(edited.clone());
     assert_eq!(state.engine.pending(), 1);
     let document = state.engine.document();
-    crate::latex_commands::translation_tex(&state, edited.clone(), document).unwrap();
+    crate::latex_commands::translation_tex(&state, edited.clone(), document, true).unwrap();
     settle(&state).await;
-    let (_, body, _) = crate::latex_commands::translation_tex(&state, edited, document).unwrap();
+    let (_, body, _) =
+        crate::latex_commands::translation_tex(&state, edited, document, true).unwrap();
     // The mock translation reverses the text.
     assert!(body.contains(".spets trohs eerht"), "{body}");
     std::fs::remove_dir_all(&dir).unwrap();

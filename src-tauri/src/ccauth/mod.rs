@@ -263,7 +263,11 @@ async fn check(row: &Candidate) -> &'static str {
     match ask_test(&model.single_attempt(), Duration::from_secs(90)).await {
         Ok(answer) if !answer.answer.is_empty() => "passed",
         Ok(_) => "rejected",
-        Err(error) => classify(error),
+        Err(error) => match classify(error) {
+            // ccauth got an answer with this key: the site is only full now.
+            "rate" if row.status == "available" => "passed",
+            reason => reason,
+        },
     }
 }
 

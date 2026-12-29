@@ -137,8 +137,35 @@ const FOLDERS: &[(&str, &str)] = &[
 ];
 /// File name suffixes of the Chinese version.
 const SUFFIXES: &[&str] = &["_zh", ".zh", "-zh", "_cn", "-cn", "_chinese"];
+/// File name suffixes of the English version.
+const EN_SUFFIXES: &[&str] = &["_en", ".en", "-en", "_english"];
+
+/// `stem` without the first of `suffixes` it ends with, in any case, and
+/// that suffix as written.
+fn split_suffix<'a>(stem: &'a str, suffixes: &[&str]) -> Option<(&'a str, &'a str)> {
+    suffixes.iter().find_map(|suffix| {
+        let at = stem.len().checked_sub(suffix.len()).filter(|&at| at > 0)?;
+        let tail = stem.get(at..)?;
+        tail.eq_ignore_ascii_case(suffix)
+            .then(|| (&stem[..at], tail))
+    })
+}
+
+/// The name of the translation of a file named `stem`, without extension:
+/// `paper` and `paper_en` → `paper_zh`, `paper_zh` → `paper_en`. `extra`
+/// goes before the language.
+pub(crate) fn translation_stem(stem: &str, extra: &str, chinese: bool) -> String {
+    let (own, tag) = if chinese {
+        (EN_SUFFIXES, "_zh")
+    } else {
+        (SUFFIXES, "_en")
+    };
+    let base = split_suffix(stem, own).map_or(stem, |(base, _)| base);
+    format!("{base}{extra}{tag}")
+}
 
 /// The existing file that mirrors `path` by name: `x.tex` ↔ `x_zh.tex`,
+/// `x_en.tex` ↔ `x_zh.tex`, `x.tex` ↔ `x_en.tex` (a Chinese `x.tex`),
 /// `sections_en/x.tex` ↔ `sections_zh/x.tex`, `en/x.tex` ↔ `zh/x.tex`.
 pub fn counterpart(path: &Path) -> Option<PathBuf> {
     let dir = path.parent()?;
@@ -148,10 +175,24 @@ pub fn counterpart(path: &Path) -> Option<PathBuf> {
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
     let mut candidates: Vec<PathBuf> = Vec::new();
-    // x.tex → x_zh.tex; x_zh.tex → x.tex.
-    match SUFFIXES.iter().find(|s| stem.to_lowercase().ends_with(*s)) {
-        Some(s) => candidates.push(dir.join(format!("{}{ext}", &stem[..stem.len() - s.len()]))),
-        None => candidates.extend(SUFFIXES.iter().map(|s| dir.join(format!("{stem}{s}{ext}")))),
+    let with = |base: &str, suffixes: &[&str]| {
+        let names = suffixes.iter().map(|s| dir.join(format!("{base}{s}{ext}")));
+        names.collect::<Vec<_>>()
+    };
+    if let Some((base, _)) = split_suffix(&stem, SUFFIXES) {
+        // x_zh.tex → x.tex, x_en.tex.
+        candidates.extend(with(base, &[""]));
+        candidates.extend(with(base, EN_SUFFIXES));
+    } else {
+        // x.tex → x_zh.tex, x_en.tex; x_en.tex → x_zh.tex, x.tex.
+        candidates.extend(with(&stem, SUFFIXES));
+        match split_suffix(&stem, EN_SUFFIXES) {
+            Some((base, _)) => {
+                candidates.extend(with(base, SUFFIXES));
+                candidates.extend(with(base, &[""]));
+            }
+            None => candidates.extend(with(&stem, EN_SUFFIXES)),
+        }
     }
     // A language folder anywhere in the path.
     let parts: Vec<String> = path
@@ -921,8 +962,19 @@ pub fn mirror_path_for(old_source: &Path, new_source: &Path, old_mirror: &Path) 
             && SUFFIXES.contains(&lower.as_str()))
         .then(|| tail.to_owned())
     };
+    // paper_en ↔ paper_zh: the name without its language, and the other one.
+    let swapped = [(EN_SUFFIXES, SUFFIXES), (SUFFIXES, EN_SUFFIXES)]
+        .into_iter()
+        .find_map(|(from, to)| {
+            let (old, _) = split_suffix(&os, from)?;
+            let (mirror, tail) = split_suffix(&ms, to)?;
+            let base = split_suffix(&ns, from).map_or(ns.as_str(), |(base, _)| base);
+            old.eq_ignore_ascii_case(mirror)
+                .then(|| format!("{base}{tail}"))
+        });
     let target = in_other_folder(new_source).unwrap_or_else(|| {
         let new_stem = match (suffix(&ms, &os), suffix(&os, &ms)) {
+            _ if let Some(name) = &swapped => name.clone(),
             // paper → paper_zh: the new name with the same suffix.
             (Some(tail), _) => format!("{ns}{tail}"),
             // paper_zh → paper: the new name without it (or with it, when
@@ -1071,11 +1123,111 @@ pub(crate) async fn pair_with(
     if state.file().path.as_ref() != Some(&path) {
         return Err(CommandError::Engine(biwrite_engine::EngineError::Stale));
     }
-    let mode = state.engine.mode();
     // The file's own text: the editor's, or composed from the translations
     // while the other language is edited.
     let text = home_text(state, text)?;
-    let (snapshot, pair) = load_paired(state, &path, &text, mode, mirror_path.clone(), mirror)?;
+    adopt(state, path, text, mirror_path, mirror, &HashSet::new())
+}
+
+/// Save the translation of the open document as a file of its own and pair
+/// the two: saving either keeps the other in step, and opened again they
+/// find each other. Paragraphs not translated yet are in the new file as
+/// they are, until their translations arrive.
+#[tauri::command]
+pub async fn save_translation(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: Doc,
+    text: String,
+    document: u64,
+) -> CommandResult<Option<SessionView>> {
+    let Some(path) = state.file().path.clone() else {
+        return Err(fail("Save the document first, then its translation."));
+    };
+    let (name, _, _) =
+        crate::latex_commands::translation_tex(&state, text.clone(), document, false)?;
+    let place = in_other_folder(&path).unwrap_or_else(|| path.with_file_name(name));
+    // Never offered over a file that is there.
+    let place = files::fresh_path(&place);
+    let Some(dest) = files::pick_save_kind(
+        &app,
+        &window,
+        "LaTeX",
+        &["tex"],
+        place.parent(),
+        &display_name(Some(&place)),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    write_translation(&state, text, document, path, dest)
+        .await
+        .map(Some)
+}
+
+/// Write the translation of the open document at `path` to `dest`, and pair
+/// the two (see [`save_translation`]).
+pub(crate) async fn write_translation(
+    state: &Document,
+    text: String,
+    document: u64,
+    path: PathBuf,
+    dest: PathBuf,
+) -> CommandResult<SessionView> {
+    if same_file(&dest, &path) {
+        return Err(fail("Choose a new name, not the document itself."));
+    }
+    crate::commands::not_open_elsewhere(state, [&dest])?;
+    let _no_save_meanwhile = state.save_lock.lock().await;
+    state.sync_text(document, &text)?;
+    if state.file().path.as_ref() != Some(&path) {
+        return Err(CommandError::Engine(biwrite_engine::EngineError::Stale));
+    }
+    // Read before the file is made: what arrives in between is in it.
+    let fresh = if state.editing_own_language() {
+        let waiting = state.engine.translations().into_iter().enumerate();
+        waiting
+            .filter_map(|(unit, (_, done))| done.is_none().then_some(unit))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let (_, body, _) =
+        crate::latex_commands::translation_tex(state, text.clone(), document, false)?;
+    let text = home_text(state, text)?;
+    // Checked before anything is written: they must pair up.
+    if chinese_of_two(&text, &body, state.engine.mode()).is_none() {
+        return Err(fail("There is no translation to save yet."));
+    }
+    files::write_file_atomic(dest.clone(), body.into_bytes()).await?;
+    let mirror = files::read_text_file(dest.clone()).await?;
+    log::info!("saved the translation as {}", display_name(Some(&dest)));
+    adopt(state, path, text, dest, mirror, &fresh)
+}
+
+/// Make `mirror` (at `mirror_path`) the pair of the open document, whose own
+/// text is `text`. `fresh`: see [`load_paired_except`].
+fn adopt(
+    state: &Document,
+    path: PathBuf,
+    text: String,
+    mirror_path: PathBuf,
+    mirror: TextFile,
+    fresh: &HashSet<usize>,
+) -> CommandResult<SessionView> {
+    let mode = state.engine.mode();
+    let (snapshot, mut pair) = load_paired_except(
+        state,
+        &path,
+        &text,
+        mode,
+        mirror_path.clone(),
+        mirror,
+        fresh,
+    )?;
+    // What it lacks goes in once translated.
+    pair.behind = !fresh.is_empty();
     // Opened again later, or built as a part of the project, it pairs again.
     if counterpart(&path).is_none_or(|c| !same_file(&c, &mirror_path)) {
         set_pair_record(state, &path, &mirror_path, true);
@@ -1300,6 +1452,10 @@ mod tests {
             "sections_en/intro.tex",
             "sections_zh/intro.tex",
             "lone.tex",
+            "essay_en.tex",
+            "essay_zh.tex",
+            "中文.tex",
+            "中文_en.tex",
         ] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
@@ -1320,7 +1476,33 @@ mod tests {
             Some(dir.join("sections_en/intro.tex"))
         );
         assert_eq!(counterpart(&dir.join("lone.tex")), None);
+        for (a, b) in [
+            ("essay_en.tex", "essay_zh.tex"),
+            ("中文.tex", "中文_en.tex"),
+        ] {
+            assert_eq!(counterpart(&dir.join(a)), Some(dir.join(b)));
+            assert_eq!(counterpart(&dir.join(b)), Some(dir.join(a)));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_translation_is_named_after_its_paper() {
+        for (stem, zh, en) in [
+            ("icml_ready_en", "icml_ready_zh", "icml_ready_en_en"),
+            ("paper", "paper_zh", "paper_en"),
+            ("Paper-EN", "Paper_zh", "Paper-EN_en"),
+            ("paper_zh", "paper_zh_zh", "paper_en"),
+            ("论文", "论文_zh", "论文_en"),
+            ("_en", "_en_zh", "_en_en"),
+        ] {
+            assert_eq!(translation_stem(stem, "", true), zh);
+            assert_eq!(translation_stem(stem, "", false), en);
+        }
+        assert_eq!(
+            translation_stem("main_en", "-merged", true),
+            "main-merged_zh"
+        );
     }
 
     #[test]
@@ -1336,6 +1518,20 @@ mod tests {
             ("paper.tex", "draft.tex", "paper_zh.tex", "draft_zh.tex"),
             ("paper_zh.tex", "draft_zh.tex", "paper.tex", "draft.tex"),
             ("paper_zh.tex", "draft.tex", "paper.tex", "draft_zh.tex"),
+            (
+                "paper_en.tex",
+                "draft_en.tex",
+                "paper_zh.tex",
+                "draft_zh.tex",
+            ),
+            ("paper_en.tex", "draft.tex", "paper_zh.tex", "draft_zh.tex"),
+            (
+                "paper_zh.tex",
+                "draft_zh.tex",
+                "paper_en.tex",
+                "draft_en.tex",
+            ),
+            ("paper_zh.tex", "draft.tex", "paper_en.tex", "draft_en.tex"),
             (
                 "paper.tex",
                 "other/draft.tex",

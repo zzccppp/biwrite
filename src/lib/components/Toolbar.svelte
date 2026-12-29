@@ -2,6 +2,7 @@
   import type { Session } from "../session.svelte";
   import type { ThemePref } from "../theme";
   import { type MessageKey, t } from "../i18n.svelte";
+  import { choosable } from "../fileTree";
   import { roomiest } from "../toolbarFit";
   import { MODE_LABELS, type Mode, type ProjectTranslateView, type ProjectView } from "../types";
 
@@ -10,6 +11,9 @@
     theme: ThemePref;
     /** The open document's LaTeX project (for switching files). */
     project: ProjectView | null;
+    paperOnly: boolean;
+    /** Folders of the project the author hid. */
+    hidden: string[];
     /** Whole-paper background translation status for this project. */
     projectTranslate: ProjectTranslateView | null;
     onprojecttranslate: () => void;
@@ -20,6 +24,7 @@
     onhelp: () => void;
     /** Pair the document with its translation in another file. */
     onimportmirror: () => void;
+    onsavetranslation: () => void;
     onclosemirror: () => void;
     /** The swap waits for the remaining translations. */
     swapWaiting: boolean;
@@ -62,6 +67,8 @@
     session,
     theme,
     project,
+    paperOnly,
+    hidden,
     projectTranslate,
     onprojecttranslate,
     onstopprojecttranslate,
@@ -69,6 +76,7 @@
     onfile,
     onhelp,
     onimportmirror,
+    onsavetranslation,
     onclosemirror,
     swapWaiting,
     onopen,
@@ -103,6 +111,8 @@
   /** The file's own language and the other one, as words of the interface. */
   const own = $derived(session.home === "zh-en" ? t("lang.chinese") : t("lang.english"));
   const other = $derived(session.home === "zh-en" ? t("lang.english") : t("lang.chinese"));
+  /** The files to choose from in the title bar. */
+  const files = $derived(project ? choosable(project, paperOnly, hidden) : []);
   const severalFiles = $derived(!!project && project.files.length > 1);
 
   function projectTranslateProgress(pt: ProjectTranslateView): string {
@@ -261,6 +271,12 @@
               <span class="item">{t("toolbar.saveAsTex")}</span>
               <span class="hint">{t("toolbar.saveAsTexHint")}</span>
             </button>
+            {#if session.path && !session.pair}
+              <button role="menuitem" class="savetranslation" onclick={() => chooseSave(onsavetranslation)}>
+                <span class="item">{t("toolbar.saveTranslation")}</span>
+                <span class="hint">{t("toolbar.saveTranslationHint")}</span>
+              </button>
+            {/if}
             <button role="menuitem" class="saveproject" onclick={() => chooseSave(onsaveproject)}>
               <span class="item">{t("toolbar.saveAsProject")}</span>
               <span class="hint">{t("toolbar.saveAsProjectHint")}</span>
@@ -322,7 +338,7 @@
       {/if}
       <span class="lang" lang={zh ? "en" : "zh-CN"}>{zh ? "EN" : "中"}</span>
     </button>
-    {#if project && project.files.length > 1}
+    {#if project && files.length > 1}
       <label class="files" class:dirty={session.dirty} title={t("toolbar.files")}>
         <span class="name">{project.current}</span>
         <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
@@ -335,7 +351,7 @@
             if (next !== project.current) onfile(next);
           }}
         >
-          {#each project.files as f (f)}<option value={f}>{f === project.root ? t("toolbar.main", { file: f }) : f}</option>{/each}
+          {#each files as f (f)}<option value={f}>{f === project.root ? t("toolbar.main", { file: f }) : f}</option>{/each}
         </select>
       </label>
       {#if project.current !== project.root && project.files.includes(project.root)}

@@ -965,7 +965,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
   latex_reset_bin: () => handlers.latex_status({}),
   latex_project: () => {
     if (!LATEX) return null;
-    return { folder: PROJECT_FOLDER, root: MAIN_FILE, current: state.file || MAIN_FILE, engine: ZH_FILE ? "xelatex" : "pdflatex", files: [MAIN_FILE, APPENDIX_FILE] };
+    return { folder: PROJECT_FOLDER, root: MAIN_FILE, current: state.file || MAIN_FILE, engine: ZH_FILE ? "xelatex" : "pdflatex", files: [MAIN_FILE, APPENDIX_FILE, ...(PARAMS.has("backups") ? ["_backup_old/copy.tex"] : [])], aside: PARAMS.has("backups") ? ["_backup_old/copy.tex"] : [] };
   },
   latex_files: (a) => {
     if (!LATEX) return null;
@@ -1096,6 +1096,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
     };
   },
   import_mirror: () => {
+    state.paired = true;
+    return session();
+  },
+  save_translation: () => {
     state.paired = true;
     return session();
   },
@@ -1655,7 +1659,8 @@ const handlers: Record<string, (args: Args) => unknown> = {
   ccauth_scan: (a) => {
     const mode = a.export ? "found" : PARAMS.get("ccauth") ?? "found";
     const rows = [["main", "model-a", "available"], ["lab", "model-a", "available"], ["backup", "model-b", "available"],
-      ["lab", "model-c", "unknown"], ["backup", "model-c", "unavailable"], ["backup", "model-d", "unsupported"]].map(([site, model, status], id) => ({
+      ["lab", "model-c", "unknown"], ["backup", "model-c", "unavailable"], ["backup", "model-d", "unsupported"]].filter(([, , status]) =>
+      mode === "unsupported" || (mode === "unchecked") === (status !== "available")).map(([site, model, status], id) => ({
       id, site, host: "api.example.com", kind: "chat", model,
       keyTail: ["k3Qa", "9fTz", "Lm27"][["main", "lab", "backup"].indexOf(site)], imported: mockImported.has(id), reason: "", status: mode === "unsupported" ? "unsupported" : status,
     }));

@@ -835,6 +835,8 @@ export interface ProjectView {
   current: string;
   engine: TexEngine;
   files: string[];
+  /** Backups and drafts among `files`, which the paper does not include. */
+  aside?: string[];
 }
 
 export interface IssueView {

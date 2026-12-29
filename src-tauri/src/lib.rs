@@ -338,6 +338,7 @@ pub fn run() {
             latex_commands::latex_delete_template,
             latex_commands::latex_reveal_templates,
             pairing::import_mirror,
+            pairing::save_translation,
             pairing::close_mirror,
             pairing::write_mirror,
             updater::list_releases,

@@ -179,7 +179,7 @@ pub async fn latex_export_project(
     document: u64,
     title: String,
 ) -> CommandResult<Option<ProjectCopy>> {
-    let (name, body, whole) = translation_tex(&state, text, document)?;
+    let (name, body, whole) = translation_tex(&state, text, document, true)?;
     let project = project(&state)?;
     // What the translation names, with files the last save did not yet.
     let edited = (whole.clone().unwrap_or(project.path), body.clone());

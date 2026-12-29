@@ -7,6 +7,14 @@ export interface FileNode {
   children: FileNode[];
 }
 
+/** The project's `.tex` files to choose from: all of them, or (`paperOnly`) the ones the file tree shows. */
+export function choosable(project: ProjectView, paperOnly: boolean, hidden: readonly string[]): string[] {
+  if (!paperOnly) return project.files;
+  const aside = new Set(project.aside);
+  return project.files.filter((file) => file === project.current || file === project.root ||
+    !aside.has(file) && !hidden.some((folder) => file.startsWith(`${folder}/`)));
+}
+
 const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** In filtered mode only the backend knows which paths pass the filter. */

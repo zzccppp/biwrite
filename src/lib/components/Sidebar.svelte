@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { ChangeDesc, Text } from "@codemirror/state";
-  import { buildFileTree, loadHidden, readSidebar, saveHidden, saveSidebar, type FileNode } from "../fileTree";
+  import { buildFileTree, readSidebar, saveHidden, saveSidebar, type FileNode } from "../fileTree";
   import { t } from "../i18n.svelte";
   import { latexIpc } from "../ipc";
   import type { LatexStore } from "../latex.svelte";
@@ -34,7 +34,6 @@
   let split = $state(size("split", 15, 85, 50));
   let filesClosed = $state(readSidebar("filesClosed") === "1");
   let outlineClosed = $state(readSidebar("outlineClosed") === "1");
-  let paperOnly = $state(readSidebar("paperOnly") !== "0");
   let showFloats = $state(readSidebar("view") === "floats");
   const maxWidth = $derived(Math.min(420, Math.floor(windowWidth * 0.32)));
   const actualWidth = $derived(Math.min(maxWidth, width));
@@ -48,26 +47,26 @@
   $effect(() => saveSidebar("split", String(split)));
   $effect(() => saveSidebar("filesClosed", filesClosed ? "1" : "0"));
   $effect(() => saveSidebar("outlineClosed", outlineClosed ? "1" : "0"));
-  $effect(() => saveSidebar("paperOnly", paperOnly ? "1" : "0"));
+  $effect(() => saveSidebar("paperOnly", latex.paperOnly ? "1" : "0"));
   $effect(() => saveSidebar("view", showFloats ? "floats" : "sections"));
 
   let refresh = $state(0);
-  let hidden = $derived(loadHidden(folder));
+  const hidden = $derived(latex.hidden);
   let listing = $state.raw<{ identity: string; paths: string[]; paperOnly: boolean }>();
   const tree = $derived(project && listing?.identity === identity
     ? buildFileTree(listing.paths, project, listing.paperOnly)
     : []);
 
   function hide(path: string): void {
-    hidden = hidden.includes(path) ? hidden.filter(item => item !== path) : [...hidden, path];
-    saveHidden(folder, hidden);
+    latex.hidden = hidden.includes(path) ? hidden.filter(item => item !== path) : [...hidden, path];
+    saveHidden(folder, latex.hidden);
   }
 
   $effect(() => {
     if (!project || latex.loadingProject) return;
     void refresh;
     const key = identity;
-    const only = paperOnly;
+    const only = latex.paperOnly;
     let valid = true;
     latexIpc.files(only, [...hidden]).then(result => {
       if (valid && result?.folder === folder) listing = { identity: key, paths: result.files, paperOnly: only };
@@ -180,7 +179,7 @@
           {t("sidebar.files")}
         </button>
         <label title={t("sidebar.paperHint")}>
-          <input type="checkbox" bind:checked={paperOnly} />
+          <input type="checkbox" bind:checked={latex.paperOnly} />
           {t("sidebar.paper")}
         </label>
       </header>

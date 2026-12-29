@@ -45,7 +45,7 @@ export const messages = {
   "cc.invalid": { en: "Invalid API key", zh: "密钥无效" },
   "cc.quota": { en: "Insufficient quota", zh: "额度不足" },
   "cc.model": { en: "Model not found", zh: "模型不存在" },
-  "cc.rate": { en: "Rate limited", zh: "请求频率受限" },
+  "cc.rate": { en: "Site busy, try again later", zh: "站点繁忙，请稍后重试" },
   "cc.server": { en: "Server error", zh: "服务器错误" },
   "cc.network": { en: "Connection failed", zh: "连接失败" },
   "cc.timeout": { en: "Request timed out", zh: "请求超时" },
@@ -954,6 +954,11 @@ export const messages = {
   "toolbar.saveAsTexHint": {
     en: "This file only. The template, figures and bibliography stay where they are.",
     zh: "只保存当前文件，模板、图片和参考文献留在原处。",
+  },
+  "toolbar.saveTranslation": { en: "Save the translation as a .tex file…", zh: "译文另存为 .tex 文件…" },
+  "toolbar.saveTranslationHint": {
+    en: "Paired with this file: later saves and the next opening keep both together.",
+    zh: "与当前文件自动配对，之后保存会同步更新，下次打开也会一起载入。",
   },
   "toolbar.saveAsProject": { en: "Save with the template into a new folder…", zh: "连同模板文件另存到新文件夹…" },
   "toolbar.saveAsProjectHint": {

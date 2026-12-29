@@ -96,10 +96,10 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 [ccauth](https://github.com/qzkinhit/ccauth) 是开源的接口账号管理工具，支持 macOS 和 Windows，可以集中保存各个站点的地址和密钥，并检测可用的模型。装好 ccauth 并添加站点后，BiWrite 可以一次导入多个接口。
 
 1. 从 [ccauth 的发布页](https://github.com/qzkinhit/ccauth/releases/latest)下载安装，在其中添加站点。
-2. 在 BiWrite 的**设置**中点「从 ccauth 导入」。ccauth 检测可用的项已经勾选，可以增减。
-3. 点「导入」。BiWrite 对勾选的每一项发一次真实请求，只导入测试通过的密钥。
+2. 在 BiWrite 的**设置**中点「从 ccauth 导入」。列表只显示 ccauth 最近一次检测可用的模型，已经全部勾选，可以取消不需要的项。在 ccauth 中重新检测后，点「重新扫描」更新列表。
+3. 点「导入」。BiWrite 对勾选的每一项发一次真实请求，通过后导入。站点只是暂时繁忙时也会导入。
 
-不支持 BiWrite 的站点、无效的密钥和额度不足的密钥不会导入，列表中逐行写明原因。地址、接口类型和模型都相同的站点合并为一个接口，密钥进入同一个号池。已有的接口和当前的选择保持不变。没有安装 ccauth 时，也可以选择它的导出文件。
+不支持 BiWrite 的站点不会列出，在 ccauth 中关闭了测活的站点也不列出。无效的密钥和额度不足的密钥不会导入，列表中写明原因。地址、接口类型和模型都相同的站点合并为一个接口，密钥进入同一个号池。已有的接口和当前的选择保持不变。没有安装 ccauth 时，也可以选择它的导出文件。
 
 ![从 ccauth 导入接口](docs/images/zh/ccauth-import.jpg)
 
@@ -119,7 +119,7 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 用工具栏最左边的按钮或 `⌘⇧E`（Ctrl+Shift+E）打开左侧栏。
 
 * **文件**：点 `.tex` 文件即在编辑器中打开，点图片等其他文件则在访达或资源管理器中显示它的位置。
-* **只看论文**：默认勾选，隐藏备份、草稿文件夹、编译生成的 PDF 和无关文件，论文引用到的文件始终显示。鼠标移到文件夹上，点右侧的眼睛图标可以手动隐藏它，取消勾选后可以恢复。隐藏只影响显示，不改动磁盘上的文件。
+* **只看论文**：默认勾选，隐藏备份、草稿文件夹、编译生成的 PDF 和无关文件，论文引用到的文件始终显示。鼠标移到文件夹上，点右侧的眼睛图标可以手动隐藏它，取消勾选后可以恢复。标题栏的文件下拉框列出同样的 `.tex` 文件。隐藏只影响显示，不改动磁盘上的文件。
 * **大纲**：「章节」按阅读顺序列出主文件和它引入的各个文件的标题，「图表」列出全文的图和表。点其中一项，编辑器打开它所在的文件并跳到对应位置。大纲随输入更新，并标出光标所在的一节。
 * Markdown 文件没有文件树，大纲显示它的各级标题。
 
@@ -149,7 +149,8 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 
 如果你手动维护一份中文版，BiWrite 可以直接使用它，不再翻译：
 
-* 打开 `paper.tex` 时，如果段落能对上，会自动与 `paper_zh.tex`（也支持 `.zh`、`-zh`、`_cn`）配对，`sections_en/x.tex` 会与 `sections_zh/x.tex` 配对。标题栏的「导入译文」可以与你选择的任意文件配对。
+* 打开 `paper.tex` 时，如果段落能对上，会自动与 `paper_zh.tex`（也支持 `.zh`、`-zh`、`_cn`）配对，`paper_en.tex` 与 `paper_zh.tex` 配对，`sections_en/x.tex` 会与 `sections_zh/x.tex` 配对。标题栏的「导入译文」可以与你选择的任意文件配对。
+* 还没有中文文件时，**另存为**菜单里的「译文另存为 .tex 文件…」把当前文件的译文存成单独的文件并立即配对。默认文件名去掉原名末尾的 `_en` 再加 `_zh`，例如 `paper_en.tex` 存为 `paper_zh.tex`，也可以换成任意名字。还没有译文的段落先保留原文，译好后自动写入。
 * 段落按类型、共同的引用键与交叉引用键、标签、公式、数字和专有名词，以及长度配对，图在中文文件中位置不同也能找到对应。标题栏显示对上的段落数。
 * 你的中文直接作为译文，不产生请求。改一段英文，只有这一段的中文会重新修订。保存时写入两个文件，每个改动过的段落原位替换，中文文件的其余部分逐字节不变。
 * 「EN ⇄ 中」切换为编辑中文文件，英文以同样方式跟随。
@@ -377,13 +378,16 @@ BiWrite imports several providers at once.
 
 1. Install ccauth from [its releases](https://github.com/qzkinhit/ccauth/releases/latest)
    and add your sites there.
-2. In BiWrite's **Settings**, click *Import from ccauth*. The rows ccauth found
-   available are already selected, and you can change the selection.
+2. In BiWrite's **Settings**, click *Import from ccauth*. The list shows only the
+   models ccauth's last check found available, all selected. Clear the ones you
+   do not need. After a new check in ccauth, *Rescan* updates the list.
 3. Click *Import*. BiWrite sends one real request for each selected row and
-   imports only the keys that pass.
+   imports the ones that pass. A site that is only busy at the moment is
+   imported too.
 
-Sites that do not support BiWrite, invalid keys and keys without quota are
-not imported, and each row gives the reason. Sites with the same address, API
+Sites that do not support BiWrite are not listed, nor are sites whose model
+checks are turned off in ccauth. Invalid keys and keys without quota are not
+imported, and the row gives the reason. Sites with the same address, API
 type and model become one provider with their keys in one pool. Your existing
 providers and current choices stay as they are. Without ccauth on this
 computer, a file exported from it can be chosen instead.
@@ -433,8 +437,8 @@ The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
 * **Paper only** is on by default. It hides backups, draft folders, compiled
   PDFs and unrelated files, and always shows the files the paper uses. The
   eye button on a folder hides it by hand, and with the box cleared the same
-  button shows it again. This changes only what the tree shows, and no file
-  on disk is touched.
+  button shows it again. The file menu in the title bar lists the same `.tex`
+  files. This changes only what is shown, and no file on disk is touched.
 * **Outline.** *Sections* lists the headings of the main file and of every
   file it includes, in reading order. *Figures* lists those of the
   whole paper. A click opens the file and goes to the place. The outline
@@ -517,8 +521,14 @@ If you keep a Chinese version by hand, BiWrite can use it instead of
 translating:
 
 * Opening `paper.tex` pairs it with `paper_zh.tex` (also `.zh`, `-zh`,
-  `_cn`), and `sections_en/x.tex` with `sections_zh/x.tex`, when their
-  paragraphs pair up. *Pair* in the title bar pairs with any file you pick.
+  `_cn`), `paper_en.tex` with `paper_zh.tex`, and `sections_en/x.tex` with
+  `sections_zh/x.tex`, when their paragraphs pair up. *Pair* in the title bar
+  pairs with any file you pick.
+* Without a Chinese file yet, *Save the translation as a .tex file…* in the
+  **Save As** menu saves the translation of the open file on its own and pairs
+  the two at once. The suggested name drops a final `_en` and adds `_zh`
+  (`paper_en.tex` becomes `paper_zh.tex`), and any other name works too.
+  Paragraphs without a translation keep their own words until it arrives.
 * Paragraphs pair by kind, shared citation and reference keys, labels, math,
   numbers and names, and length, so a figure placed elsewhere in the Chinese
   file still finds its partner. The title bar shows how many paired.

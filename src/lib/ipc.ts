@@ -344,6 +344,8 @@ export const latexIpc = {
 export const pairIpc = {
   /** Pair with a file the user picks (its paragraphs become the translations). */
   importMirror: (text: string, document: number) => invoke<SessionView | null>("import_mirror", { text, document }),
+  /** Save the translation as a file of its own, paired with the document. */
+  saveTranslation: (text: string, document: number) => invoke<SessionView | null>("save_translation", { text, document }),
   close: () => invoke<void>("close_mirror"),
   /** Write the paired file once its translations arrived (`overwrite`: also over changes made to it elsewhere). */
   write: (overwrite = false) => invoke<MirrorSaved | null>("write_mirror", { overwrite }),

@@ -63,6 +63,26 @@ struct ResultRow {
     endpoint: Option<String>,
     reason: Option<String>,
     client: Option<String>,
+    checked_at: Option<String>,
+}
+
+impl ResultRow {
+    /// The day of the check, as a day number.
+    fn day(&self) -> Option<i32> {
+        let mut parts = self.checked_at.as_deref()?.get(..10)?.split('-');
+        let year = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse::<u8>().ok()?.try_into().ok()?;
+        let day = parts.next()?.parse().ok()?;
+        let date = time::Date::from_calendar_date(year, month, day).ok()?;
+        Some(date.to_julian_day())
+    }
+}
+
+/// `probe_off`: sites whose owner turned one-off requests off in ccauth.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct State {
+    probe_off: Vec<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -120,6 +140,11 @@ fn read<T: DeserializeOwned>(root: &Path, file: &Path, budget: &mut u64) -> Opti
 impl Source {
     pub fn load(&self) -> Data {
         let mut data = self.read();
+        // ccauth checks its sites every day: what it found available is the
+        // list. Without a check, or with nothing available, every row stays.
+        if data.rows.iter().any(|r| r.status == "available") {
+            data.rows.retain(|r| r.status == "available");
+        }
         data.rows.sort_by_key(Candidate::rank);
         data
     }
@@ -196,6 +221,11 @@ impl Source {
                         site.models.extend(src.models);
                     }
                 }
+                let state = dir.join("agy").join("state.json");
+                let state = read::<State>(&dir, &state, &mut budget).unwrap_or_default();
+                for name in state.probe_off {
+                    sites.remove(&name);
+                }
                 let file = dir.join("probe.json");
                 if file.symlink_metadata().is_ok() {
                     if let Some(p) = read(&dir, &file, &mut budget) {
@@ -207,8 +237,21 @@ impl Source {
             }
         }
         let mut results = BTreeMap::new();
+        let newest = probe.results.iter().filter_map(|item| match item {
+            Item::Valid(row) => row.day(),
+            Item::Invalid(_) => None,
+        });
+        let newest = newest.max();
         for item in probe.results {
-            if let Item::Valid(row) = item {
+            if let Item::Valid(mut row) = item {
+                // Left over from before the last daily check.
+                if row
+                    .day()
+                    .zip(newest)
+                    .is_some_and(|(day, last)| day + 1 < last)
+                {
+                    row.available = None;
+                }
                 if let Some(site) = sites.get_mut(&row.site)
                     && let Some(model) = row.model.clone().filter(|m| !m.is_empty())
                 {
@@ -232,27 +275,18 @@ impl Source {
                 .into_iter()
                 .collect::<BTreeSet<_>>();
             if models.is_empty() {
-                match candidate(&name, &site, "", None, None) {
+                match candidate(&name, &site, "", None) {
                     Some(row) => data.rows.push(row),
                     None => data.skipped += 1,
                 }
             }
-            // An untested model most likely answers where its family does.
-            let families = models
-                .iter()
-                .filter_map(|m| {
-                    let row = results.get(&(name.clone(), m.clone()))?;
-                    (row.available == Some(true)).then(|| (family(m), row.endpoint.clone()))
-                })
-                .collect::<BTreeMap<_, _>>();
             for model in models {
                 if data.rows.len() >= MAX_ROWS {
                     data.skipped += 1;
                     return data;
                 }
                 let result = results.remove(&(name.clone(), model.clone()));
-                let hint = families.get(&family(&model)).cloned().flatten();
-                match candidate(&name, &site, &model, result.as_ref(), hint) {
+                match candidate(&name, &site, &model, result.as_ref()) {
                     Some(row) => data.rows.push(row),
                     None => data.skipped += 1,
                 }
@@ -270,10 +304,9 @@ fn restricted(row: &ResultRow) -> bool {
         })
 }
 
-/// "gpt" of "gpt-6-mini".
-fn family(model: &str) -> String {
-    let name = model.rsplit('/').next().unwrap_or(model);
-    name.split('-').next().unwrap_or(name).to_lowercase()
+/// Sites that answer ccauth but turn BiWrite away.
+fn refuses(host: &str) -> bool {
+    host == "agentrouter.org" || host.ends_with(".agentrouter.org")
 }
 
 /// A row of the list; an empty `model` stands for a site whose models are unknown.
@@ -282,7 +315,6 @@ fn candidate(
     site: &Station,
     model: &str,
     result: Option<&ResultRow>,
-    hint: Option<String>,
 ) -> Option<Candidate> {
     let name = secrets::name_to_store(name).ok()?;
     let key = site.key.trim();
@@ -311,7 +343,6 @@ fn candidate(
     let base = url.as_str().trim_end_matches('/');
     let endpoint = result
         .and_then(|r| r.endpoint.as_deref())
-        .or(hint.as_deref())
         .unwrap_or(&site.mode);
     let mut config = ProviderConfig {
         name: format!("{name} · {model}"),
@@ -345,7 +376,7 @@ fn candidate(
     if key.is_empty() {
         status = "missing";
     }
-    if result.is_some_and(restricted) {
+    if result.is_some_and(restricted) || refuses(&host) {
         status = "unsupported";
     }
     Some(Candidate {

@@ -2,6 +2,7 @@
 // and files), and the last build of each PDF (English, Chinese mirror).
 
 import { errorMessage, latexIpc } from "./ipc";
+import { loadHidden, readSidebar } from "./fileTree";
 import { LastRequest } from "./lastRequest";
 import type { BuildView, MissingImage, PdfLang, ProjectSources, ProjectView, TexStatus } from "./types";
 
@@ -27,6 +28,9 @@ export class LatexStore {
   project = $state<ProjectView | null>(null);
   sources = $state.raw<ProjectSources | null>(null);
   loadingProject = $state(false);
+  /** Backups, drafts and `hidden` folders are left out of the project's files. */
+  paperOnly = $state(readSidebar("paperOnly") !== "0");
+  hidden = $state.raw<string[]>([]);
   #projectRequest = 0;
   /** Pictures the open document names that are not on disk yet, with the
    * web addresses it gives for them. */
@@ -84,6 +88,7 @@ export class LatexStore {
     this.loadingProject = false;
     const before = this.project;
     this.project = next;
+    if (next && next.folder !== before?.folder) this.hidden = loadHidden(next.folder);
     if (moved || !next || !before || before.folder !== next.folder || before.root !== next.root) {
       // A build under way is of the project before.
       this.cancel("en");

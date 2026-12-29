@@ -1675,8 +1675,8 @@
     }
   }
 
-  /** Pair the open document with its translation in a file the user picks. */
-  async function importMirror(): Promise<void> {
+  /** Pair the open document with its translation: in a file the user picks, or (`save`) saved as a new one. */
+  async function importMirror(save = false): Promise<void> {
     if (!editor || busyAdopting()) return;
     if (swapping) {
       session.flash(t("doc.busySwapping"));
@@ -1690,10 +1690,11 @@
     try {
       await settleEdits();
       const asked = epoch;
-      const view = await pairIpc.importMirror(editor.text(), session.document);
+      const view = await (save ? pairIpc.saveTranslation : pairIpc.importMirror)(editor.text(), session.document);
       if (!view || asked !== epoch) return;
       latex.outdate();
       loadView(view);
+      if (view.pair?.dirty) mirrorWaiting = true;
       if (view.pair) session.flash(t("pair.imported", { name: view.pair.name, paired: view.pair.paired, units: view.pair.units }));
     } catch (err) {
       fail(err);
@@ -2904,10 +2905,13 @@
     {session}
     {theme}
     project={latex.project}
+    paperOnly={latex.paperOnly}
+    hidden={latex.hidden}
     projectTranslate={activeProjectTranslate}
     onprojecttranslate={() => void startProjectTranslate()}
     onstopprojecttranslate={() => void stopProjectTranslate()}
-    onimportmirror={importMirror}
+    onimportmirror={() => importMirror()}
+    onsavetranslation={() => importMirror(true)}
     onclosemirror={closeMirror}
     swapWaiting={swapWhenReady}
     onnew={() => {

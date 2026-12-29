@@ -290,57 +290,115 @@ fn fixed_reasons_do_not_echo_response_bodies() {
     }
 }
 
-#[test]
-fn rows_are_ordered_and_nothing_known_is_dropped() {
-    let dir = Temp::new();
-    dir.file(
-        "providers",
-        "lab",
-        json!({"url":BASE,"key":FIRST,"models":["gpt-b"]}),
-    );
-    dir.file("sites", "backup", json!({"url":BASE,"key":SECOND}));
-    dir.file(
-        "sites",
-        "main",
-        json!({"url":BASE,"key":SECOND,"mode":"newapi"}),
-    );
-    let probe = json!({"results":[
-        {"site":"main","model":"a","endpoint":"codex exec","available":false,"reason":"仅允许官方 Codex 客户端"},
-        {"site":"main","model":"b","endpoint":null,"available":null,"reason":"访问被拒"},
-        {"site":"main","model":null,"endpoint":"/v1/models","available":null,"reason":"TLS"},
-        {"site":"main","model":"gpt-z","endpoint":"/v1/responses","available":true,"reason":"ok"}],
-        "catalogs":{"main":["gpt-y","other"]}});
+/// The sites `main`, `lab`, `backup` and one that turns BiWrite away, and
+/// what ccauth found.
+fn checked(dir: &Temp, results: serde_json::Value) -> Vec<(String, String, &'static str)> {
+    for (site, url) in [
+        ("main", BASE),
+        ("lab", BASE),
+        ("backup", BASE),
+        ("closed", "https://agentrouter.org"),
+    ] {
+        dir.file("sites", site, json!({"url":url,"key":FIRST}));
+    }
+    let probe = json!({"results":results,"catalogs":{"main":["gpt-y"]}});
     fs::write(dir.0.join("probe.json"), probe.to_string()).unwrap();
     let data = dir.source().load();
     assert_eq!(data.skipped, 0);
-    let rows = data
-        .rows
-        .iter()
-        .map(|r| {
-            (
-                r.site.as_str(),
-                r.config.model.as_str(),
-                r.config.wire_label(),
-                r.status,
-            )
-        })
-        .collect::<Vec<_>>();
-    let chat = data.rows[1].config.wire_label();
-    let responses = data.rows[0].config.wire_label();
-    assert_ne!(chat, responses);
+    data.rows
+        .into_iter()
+        .map(|r| (r.site, r.config.model, r.status))
+        .collect()
+}
+
+fn row(site: &str, model: &str, status: &'static str) -> (String, String, &'static str) {
+    (site.into(), model.into(), status)
+}
+
+#[test]
+fn only_what_the_last_check_found_available_is_listed() {
+    let dir = Temp::new();
+    let today = "2027-01-01T00:20:00+08:00";
+    let results = json!([
+        {"site":"main","model":"a","endpoint":"/v1/responses","available":true,"checked_at":today},
+        {"site":"main","model":"b","available":false,"reason":"无可用模型渠道","checked_at":today},
+        {"site":"main","model":"c","available":null,"reason":"TLS","checked_at":today},
+        // The evening before still counts, an older check does not.
+        {"site":"lab","model":"a","available":true,"checked_at":"2026-12-31T23:50:00+08:00"},
+        {"site":"lab","model":"b","available":true,"checked_at":"2026-12-30T00:20:00+08:00"},
+        {"site":"backup","model":"a","available":true,"checked_at":today},
+        {"site":"closed","model":"a","available":true,"checked_at":today}]);
+    assert_eq!(
+        checked(&dir, results.clone()),
+        [
+            row("backup", "a", "available"),
+            row("lab", "a", "available"),
+            row("main", "a", "available"),
+        ]
+    );
+    // One-off requests to this site are off in ccauth.
+    dir.file("", "state", json!({"probe_off":["backup"]}));
+    assert_eq!(
+        checked(&dir, results),
+        [row("lab", "a", "available"), row("main", "a", "available"),]
+    );
+}
+
+#[test]
+fn without_an_available_row_every_row_says_why() {
+    let dir = Temp::new();
+    dir.file("", "state", json!({"probe_off":["lab"]}));
+    let results = json!([
+        {"site":"main","model":"a","endpoint":"codex exec","available":false,"reason":"仅允许官方 Codex 客户端"},
+        {"site":"main","model":"b","endpoint":null,"available":null,"reason":"访问被拒"},
+        {"site":"main","model":null,"endpoint":"/v1/models","available":null,"reason":"TLS"},
+        {"site":"closed","model":"a","available":true}]);
+    let rows = checked(&dir, results);
     assert_eq!(
         rows,
         [
-            ("main", "gpt-z", responses, "available"),
-            ("lab", "gpt-b", chat, "unknown"),
-            ("main", "gpt-y", responses, "unknown"),
-            ("main", "other", chat, "unknown"),
-            ("main", "b", chat, "unavailable"),
-            ("backup", "", chat, "untested"),
-            ("main", "a", chat, "unsupported"),
+            row("main", "gpt-y", "unknown"),
+            row("main", "b", "unavailable"),
+            row("backup", "", "untested"),
+            row("closed", "a", "unsupported"),
+            row("main", "a", "unsupported"),
         ]
     );
-    assert!(!data.rows[5].enabled());
+}
+
+/// A full site does not keep out a key ccauth got an answer with.
+#[tokio::test]
+async fn a_busy_site_is_imported_once_ccauth_found_it_available() {
+    for (available, outcome) in [(true, "imported"), (false, "rate")] {
+        let dir = Temp::new();
+        let state = crate::pair_tests::app_state(&dir.0);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|s| s == b"\r\n\r\n") {
+                let mut bytes = [0; 4096];
+                let n = stream.read(&mut bytes).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 429 status\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+            )
+            .unwrap();
+        });
+        dir.file("sites", "main", json!({"url":url,"key":FIRST}));
+        let probe = json!({"results":[{"site":"main","model":"a","available":available}]});
+        fs::write(dir.0.join("probe.json"), probe.to_string()).unwrap();
+        let result = run(state.clone(), dir.session(), [0].into(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(result[0].status, outcome);
+        server.join().unwrap();
+        assert_eq!(state.settings().providers.len(), 1 + usize::from(available));
+    }
 }
 
 /// Two sites are tested at the same time, the rows of one site in turn.

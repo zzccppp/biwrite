@@ -2110,7 +2110,7 @@ async fn the_paper_as_one_file_has_every_section_in_place() {
         .unwrap();
     settle(&state).await;
     let (name, body, root_dir) =
-        crate::latex_commands::translation_tex(&state, view.text.clone(), state.engine.document())
+        crate::latex_commands::translation_tex(&state, view.text.clone(), state.engine.document(), true)
             .unwrap();
     assert_eq!(name, "main-merged_zh.tex", "no version of main.tex");
     assert_eq!(root_dir.as_deref(), Some(dir.as_path()));
