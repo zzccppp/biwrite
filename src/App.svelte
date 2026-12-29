@@ -1833,27 +1833,54 @@
     untrack(() => closeExhibit());
   });
 
-  /** Show a figure or table on its own, after building the PDF if only that has it. */
+  /** Where the windows of figures and tables go: over the panes. */
+  function exhibitRoom(): number[] | null {
+    const box = panes?.getBoundingClientRect();
+    return box ? [box.left, box.top, box.width, box.height] : null;
+  }
+
+  /** Asked for, and not shown yet. */
+  const exhibitsWaiting = new Set<string>();
+  /** One build serves all that wait for the PDF of a language. */
+  const exhibitBuilds: Partial<Record<PdfLang, Promise<void>>> = {};
+
+  /** Show a figure or table on its own, after building the PDF if only that
+   * has it. In windows of their own, each one asked for is shown. */
   async function showExhibit(ask: ExhibitAsk): Promise<void> {
+    const popout = opensWindow();
+    const key = JSON.stringify([ask.file, ask.kind === "float" && [ask.from, ask.other !== undefined]]);
+    if (popout && exhibitsWaiting.has(key)) return;
     const asked = ++exhibitAsked;
-    const opened = epoch;
-    const current = () => asked === exhibitAsked && opened === epoch;
+    const folder = projectFolder;
+    const current = () => projectFolder === folder && (popout || asked === exhibitAsked);
     const show = async () => {
       await settleEdits();
-      return editor && current() ? exhibitIpc.show(ask, opensWindow(), editor.text(), session.document) : null;
+      return editor && current() ? exhibitIpc.show(ask, popout, editor.text(), session.document, exhibitRoom()) : null;
     };
+    const edited: PdfLang = session.direction === "zh-en" ? "zh" : "en";
+    const lang: PdfLang = ask.kind === "float" && ask.other !== undefined ? (edited === "zh" ? "en" : "zh") : edited;
+    exhibitsWaiting.add(key);
     try {
       let shown = await show();
       if (shown?.needsPdf && current() && compilable && latex.ready) {
-        session.flash(t("exhibit.building"));
-        await compile(session.direction === "zh-en" ? "zh" : "en");
-        shown = await show();
+        session.notice = t("exhibit.building");
+        if (latex.building[lang]) {
+          await latex.ended(lang);
+          shown = await show();
+        }
+        if (shown?.needsPdf && current()) {
+          await (exhibitBuilds[lang] ??= compile(lang).finally(() => delete exhibitBuilds[lang]));
+          shown = await show();
+        }
       }
       if (!shown || !current()) return;
-      if (shown.needsPdf) session.flash(t("exhibit.none"));
-      else exhibit = shown.here;
+      if (shown.needsPdf) session.flash(t(latex.builds[lang]?.hasPdf === false ? "pdf.failed" : "exhibit.none"));
+      else if (shown.here) exhibit = shown.here;
     } catch (err) {
       if (current()) fail(err);
+    } finally {
+      exhibitsWaiting.delete(key);
+      if (exhibitsWaiting.size === 0) session.unflash(t("exhibit.building"));
     }
   }
 
@@ -1865,7 +1892,7 @@
 
   function popExhibit(): void {
     setOpensWindow(true);
-    exhibitIpc.pop().then(() => (exhibit = null), fail);
+    exhibitIpc.pop(exhibitRoom()).then(() => (exhibit = null), fail);
   }
 
   /** Show the other PDF: built now if it never was. */
@@ -2894,6 +2921,9 @@
       bind:this={sidebar}
       {latex} {source} {synced} {cursor}
       mode={session.mode}
+      direction={session.direction}
+      document={session.document}
+      translated={session.counts.translated}
       project={isLatex && compilable ? latex.project : null}
       onfile={(file, line) => openProjectFile(file, line, null, true)}
       onexhibit={(ask) => void showExhibit(ask)}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ChangeSet } from "@codemirror/state";
-import { updatedEntry, activeEntry, buildOutline, findEntry, parseOutline, type OutlineEntry } from "./outline.ts";
+import { twinEntry, updatedEntry, activeEntry, buildOutline, findEntry, parseOutline, type OutlineEntry } from "./outline.ts";
 
 const tex = String.raw;
 const titles = (entries: { title: string }[]) => entries.map(e => e.title);
@@ -95,8 +95,8 @@ test("recursive includes at their source positions, duplicate and cyclic paths, 
   assert.equal(list[2].line, 2);
   assert.equal(list[3].kind, "include");
   assert.equal(list[3].file, "empty.tex");
-  assert.equal(activeEntry(sections, "main.tex", text.indexOf("missing"), false), sections[0].id);
-  assert.equal(activeEntry(sections, "parts/b.tex", 0, false), null);
+  assert.equal(activeEntry(sections, "main.tex", text.indexOf("missing"), "sections")?.id, sections[0].id);
+  assert.equal(activeEntry(sections, "parts/b.tex", 0, "sections"), null);
 });
 
 test("input-only root, unsaved changes in a part, unrelated documents and stable identities", () => {
@@ -127,10 +127,10 @@ test("figure and table variants, begin positions, caption preference and range h
       assert.equal(entry.description, "Full");
       assert.equal(entry.from, 3);
       assert.equal(entry.to, 3 + code.length);
-      assert.equal(activeEntry(floats, "", 2, true), null);
-      assert.equal(activeEntry(floats, "", 3, true), entry.id);
-      assert.equal(activeEntry(floats, "", entry.to - 1, true), entry.id);
-      assert.equal(activeEntry(floats, "", entry.to, true), null);
+      assert.equal(activeEntry(floats, "", 2, "floats"), null);
+      assert.equal(activeEntry(floats, "", 3, "floats")?.id, entry.id);
+      assert.equal(activeEntry(floats, "", entry.to - 1, "floats")?.id, entry.id);
+      assert.equal(activeEntry(floats, "", entry.to, "floats"), null);
     }
   }
 });
@@ -148,7 +148,7 @@ test("subcaptions stay inside their float and each minipage caption gets its own
   const { floats } = buildOutline(text, "latex");
   assert.deepEqual(titles(floats), ["中文 说明 b", "Second"]);
   assert.equal(floats[0].from, floats[1].from);
-  assert.equal(activeEntry(floats, "", text.indexOf("Second"), true), floats[1].id);
+  assert.equal(activeEntry(floats, "", text.indexOf("Second"), "floats")?.id, floats[1].id);
 });
 
 test("standalone captions, captionless fallbacks and omitted empty environments", () => {
@@ -172,7 +172,7 @@ test("group floats by the highest enclosing heading across files, skip empty gro
   assert.deepEqual(titles(floats[1].children), ["inside", "last"]);
   assert.equal(floats[1].children[0].file, "a.tex");
   assert.equal(floats[1].children[0].line, 2);
-  assert.equal(activeEntry(floats, "main.tex", text.indexOf("Sub"), true), null);
+  assert.equal(activeEntry(floats, "main.tex", text.indexOf("Sub"), "floats"), null);
 });
 
 test("resolve a click against live offsets after inserting a duplicate, renaming or removing a heading", () => {
@@ -195,4 +195,40 @@ test("an unrelated file does not import sections from the main chain", () => {
   const disk = sources({ "main.tex": tex`\section{Paper}`, "a.tex": tex`\section{Part}` });
   const result = buildOutline(tex`\section{Reply}\input{a}\input{empty}`, "latex", p, disk);
   assert.deepEqual(titles(all(result.sections)), ["Reply"]);
+});
+
+test("everything together: figures and tables stand in their sections, in reading order", () => {
+  const text = String.raw`\begin{figure}\caption{Before}\end{figure}\section{A}\input{a}\begin{table}\caption{T}\end{table}
+\subsection{A1}\begin{figure}\caption{F}\end{figure}
+\section{B}`;
+  const project = { root: "main.tex", current: "main.tex", files: ["main.tex", "a.tex"] };
+  const disk = { folder: "/p", root: "main.tex", files: [{ file: "a.tex", text: String.raw`\begin{figure}\caption{In a}\end{figure}` }] };
+  const { all: both, sections, floats } = buildOutline(text, "latex", project, disk);
+  const tree = (entries: OutlineEntry[]): unknown[] => entries.map(e => e.children.length ? [e.title, ...tree(e.children)] : e.title);
+  assert.deepEqual(tree(both), ["Before", ["A", "a.tex", "In a", "T", ["A1", "F"]], "B"]);
+  // The separate views stay as they were.
+  assert.deepEqual(tree(sections), [["A", "a.tex", "A1"], "B"]);
+  assert.deepEqual(tree(floats), ["Before", ["A", "In a", "T", "F"]]);
+  const f = findEntry(both, e => e.title === "F")!;
+  assert.equal(f.level, 3);
+  assert.equal(findEntry(floats, f.id)?.level, 2);
+  // Inside a figure that is marked, beside it the heading.
+  assert.equal(activeEntry(both, "main.tex", f.from + 3, "all")?.id, f.id);
+  assert.equal(activeEntry(both, "main.tex", f.to, "all")?.title, "A1");
+});
+
+test("the other language: an entry is found by its label, else by its place", () => {
+  const outline = (text: string) => buildOutline(text, "latex").all;
+  const en = outline(String.raw`\section{One}\label{s:1}\begin{figure}\caption{P}\label{f:p}\end{figure}\section{Two}\begin{figure}\caption{Q}\end{figure}`);
+  const zh = outline(String.raw`\section{一}\label{s:1}\begin{figure}\caption{甲}\label{f:p}\end{figure}\section{二}\begin{figure}\caption{乙}\end{figure}`);
+  const pick = (entries: OutlineEntry[], title: string) => findEntry(entries, e => e.title === title)!;
+  for (const [a, b] of [["One", "一"], ["P", "甲"], ["Two", "二"], ["Q", "乙"]]) {
+    assert.equal(twinEntry(en, zh, pick(en, a))?.title, b);
+    assert.equal(twinEntry(zh, en, pick(zh, b))?.title, a);
+  }
+  // One more figure in the Chinese: labels still tell, places no longer do.
+  const more = outline(String.raw`\section{一}\begin{figure}\caption{新}\end{figure}\begin{figure}\caption{甲}\label{f:p}\end{figure}\section{二}\begin{figure}\caption{乙}\end{figure}`);
+  assert.equal(twinEntry(more, en, pick(more, "甲"))?.title, "P");
+  assert.equal(twinEntry(more, en, pick(more, "乙")), undefined);
+  assert.equal(twinEntry(more, en, pick(more, "二"))?.title, "Two");
 });

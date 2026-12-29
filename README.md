@@ -120,11 +120,12 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 
 * **文件**：点 `.tex` 文件即在编辑器中打开，点图片则查看图片，点其他文件则在访达或资源管理器中显示它的位置。
 * **只看论文**：默认勾选，隐藏备份、草稿文件夹、编译生成的 PDF 和无关文件，论文引用到的文件始终显示。鼠标移到文件夹上，点右侧的眼睛图标可以手动隐藏它，取消勾选后可以恢复。标题栏的文件下拉框列出同样的 `.tex` 文件。隐藏只影响显示，不改动磁盘上的文件。
-* **大纲**：「章节」按阅读顺序列出主文件和它引入的各个文件的标题，「图表」列出全文的图和表。点其中一项，编辑器打开它所在的文件并跳到对应位置。大纲随输入更新，并标出光标所在的一节。
-* **查看图和表**：点「图表」中的一项，或者点文件树里的图片，图或表会在单独的窗口中打开。这个窗口保持在主窗口上方，主窗口可以继续编辑。再点另一项时使用同一个窗口，点图钉固定后，下一项另开窗口，可以同时对照几张。单张图片直接显示图片文件，表格、TikZ 图和由多张图片组成的图取自编译好的 PDF，没有编译过时先编译。按住 `⌘`（Windows 为 `Ctrl`）滚动可以缩放。点右上角的「放回主窗口」，或者在**设置**中取消「点击图和表时弹出窗口」，之后在主窗口右侧显示。按住 `⌘` 或 `Ctrl` 点文件树里的图片，在文件夹中显示它。
+* **大纲**：「全部」按阅读顺序列出主文件和它引入的各个文件的标题，图和表列在所属章节下，默认使用这一视图。「章节」只列标题，「图表」只列图和表。点其中一项，编辑器打开它所在的文件并跳到对应位置。大纲随输入更新，并标出光标所在的一节或图表。
+* **中英文大纲**：点大纲标题旁的「中」或「EN」切换大纲的语言。另一种语言的大纲取自配对的译文文件，没有时取自程序内的译文。从中文大纲点开的图和表来自中文论文，中文稿使用自己的图片文件时显示这张图片。编辑器同时跳到正在编辑的文本中的对应位置。
+* **查看图和表**：点大纲中的图或表，或者点文件树里的图片，它会在单独的窗口中打开。这个窗口保持在主窗口上方，主窗口可以继续编辑。每张图和每个表各有一个窗口，前四个依次放在正文区域的四角，互不遮挡，也不挡住大纲，可以同时对照，例如两张图和两个表，或者同一个表的中英文版本。再点已经打开的一项时，它的窗口回到最前面。最多同时打开 8 个，之后使用最早打开的那个窗口。单张图片直接显示图片文件，表格、TikZ 图和由多张图片组成的图取自编译好的 PDF，没有编译过时先编译，完成后自动显示。按住 `⌘`（Windows 为 `Ctrl`）滚动可以缩放。点右上角的「放回主窗口」，或者在**设置**中取消「点击图和表时弹出窗口」，之后在主窗口右侧显示。按住 `⌘` 或 `Ctrl` 点文件树里的图片，在文件夹中显示它。
 * Markdown 文件没有文件树，大纲显示它的各级标题。
 
-![点大纲中的表格，表格在单独的窗口中打开](docs/images/zh/exhibit.jpg)
+![同一个表的英文版和中文版各在一个窗口中打开](docs/images/zh/exhibit.jpg)
 
 左侧栏的宽度和上下两部分的高度可以拖动，双击分隔线恢复默认。
 
@@ -443,20 +444,31 @@ The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
   eye button on a folder hides it by hand, and with the box cleared the same
   button shows it again. The file menu in the title bar lists the same `.tex`
   files. This changes only what is shown, and no file on disk is touched.
-* **Outline.** *Sections* lists the headings of the main file and of every
-  file it includes, in reading order. *Figures* lists those of the
-  whole paper. A click opens the file and goes to the place. The outline
-  follows your typing and marks the section with the cursor.
+* **Outline.** *All* lists the headings of the main file and of every
+  file it includes, in reading order, each with its figures and tables. This
+  is the view at first. *Sections* lists the headings alone, *Figures* the
+  figures and tables. A click opens the file and goes to the place. The
+  outline follows your typing and marks the section, figure or table with
+  the cursor.
+* **Outline in either language.** *EN* or *中* beside the title switches the
+  language of the outline. In the other language it comes from the paired
+  file, or from the translation when there is none. A figure or table opened
+  from it is the one of the paper in that language, with its own picture file
+  where the Chinese version names another. The editor goes to the matching
+  place of the text you edit.
 * A Markdown file has no file tree, and the outline shows its headings.
 
-![A click on a table of the outline opens it in a window of its own](docs/images/en/exhibit.jpg)
-* **Figures and tables.** A click on one in *Figures*, or on a picture in the
-  file tree, opens it in a window of its own. The window stays above the main
-  one, where you can go on editing. The next one you click uses the same
-  window, and with the pin on it opens in another, so that several can be
-  compared. A single picture is shown from its file. A table, a TikZ drawing
-  or a figure of several pictures is shown as the built PDF has it, and the
-  PDF is built first when there is none. Scroll with `⌘` (`Ctrl` on Windows)
+![A table in English and in Chinese, each in a window of its own](docs/images/en/exhibit.jpg)
+* **Figures and tables.** A click on one in the outline, or on a picture in
+  the file tree, opens it in a window of its own. The window stays above the
+  main one, where you can go on editing. Each figure and table has its own
+  window. The first four go to the four corners of the text area, clear of each
+  other and of the outline, so that two figures and two tables, or a table in both languages, can be compared.
+  A click on one already open brings its window to the front. Up to 8 are
+  open at a time, and then the oldest window is used again. A single picture
+  is shown from its file. A table, a TikZ drawing or a figure of several
+  pictures is shown as the built PDF has it. When there is no PDF yet it is
+  built first, and what you clicked appears when it is ready. Scroll with `⌘` (`Ctrl` on Windows)
   to zoom. *Show in the main window*, or clearing *Open figures and tables in
   a window of their own* in **Settings**, shows them in the right part of the
   main window instead. A click with `⌘` or `Ctrl` on a picture in the file

@@ -11,10 +11,9 @@
     /** Out of the document's window into one of its own, or back. */
     onmove: () => void;
     onclose?: () => void;
-    onpin?: (on: boolean) => void;
     onerror: (error: unknown) => void;
   }
-  let { exhibit, own, onmove, onclose, onpin, onerror }: Props = $props();
+  let { exhibit, own, onmove, onclose, onerror }: Props = $props();
 
   let zoom = $state(1);
   const STEP = 1.25;
@@ -54,11 +53,6 @@
       aria-label={t("sidebar.reveal", { file: exhibit.parts[0].name })}
     >
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h5L8 5.5h6.5v7H1.5z" /></svg>
-    </button>
-  {/if}
-  {#if onpin}
-    <button class="pin" class:on={exhibit.pinned} aria-pressed={exhibit.pinned} onclick={() => onpin(!exhibit.pinned)} title={t("exhibit.pin")} aria-label={t("exhibit.pin")}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 2h5M6.5 2v4.5L4.5 9h7l-2-2.5V2M8 9v5" /></svg>
     </button>
   {/if}
   <button class="move" onclick={onmove} title={t(own ? "exhibit.dock" : "exhibit.pop")} aria-label={t(own ? "exhibit.dock" : "exhibit.pop")}>
@@ -110,8 +104,7 @@
     font: inherit;
     font-size: 14px;
   }
-  button:hover,
-  button.on {
+  button:hover {
     background: var(--accent-wash);
     color: var(--accent);
   }

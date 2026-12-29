@@ -24,6 +24,9 @@ const EVENT_CHANGED: &str = "exhibit-changed";
 /// What a window of its own showed is back in the document's window.
 const EVENT_DOCKED: &str = "exhibit-docked";
 const MAX_BYTES: u64 = 100 << 20;
+/// Windows of one document's: past these, the one shown longest ago is used
+/// again. Each holds a page of its own in memory.
+const MAX_WINDOWS: usize = 8;
 /// Lines of a float looked up in the PDF, at most.
 const MAX_LINES: usize = 16;
 
@@ -44,6 +47,10 @@ pub enum Ask {
         from: usize,
         to: usize,
         title: String,
+        /// The figure or table in the language not edited: what `file` is in
+        /// that language, as the outline has it (see `latex_other_sources`).
+        #[serde(default)]
+        other: Option<String>,
     },
 }
 
@@ -64,7 +71,6 @@ pub struct Exhibit {
     /// Tells one shown from the next.
     pub id: u64,
     pub title: String,
-    pub pinned: bool,
     pub parts: Vec<Part>,
     /// The same figure or table again, whatever it looks like now.
     #[serde(skip)]
@@ -79,7 +85,11 @@ struct Entry {
 
 /// What each window shows, by window label.
 #[derive(Default)]
-pub struct Exhibits(Mutex<Shelf>);
+pub struct Exhibits {
+    shelf: Mutex<Shelf>,
+    /// Windows open one after the other, each clear of the ones before.
+    opening: Mutex<()>,
+}
 
 #[derive(Default)]
 struct Shelf {
@@ -89,7 +99,7 @@ struct Shelf {
 
 impl Exhibits {
     fn shelf(&self) -> std::sync::MutexGuard<'_, Shelf> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shelf.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn at(&self, label: &str) -> Option<Exhibit> {
@@ -97,36 +107,35 @@ impl Exhibits {
     }
 
     /// Put `shown` into the window of `owner`'s that shows it already, else
-    /// into the one not pinned, else into a new one (`true`).
+    /// into a new one (`true`).
     fn place(&self, owner: &str, mut shown: Exhibit) -> (String, bool) {
         let mut shelf = self.shelf();
         shelf.last += 1;
         shown.id = shelf.last;
-        let mut theirs: Vec<(&String, &Entry)> = shelf
+        let theirs: Vec<(&String, &Exhibit)> = shelf
             .windows
             .iter()
             .filter(|(label, e)| is_viewer(label) && e.owner == owner)
+            .map(|(label, e)| (label, &e.shown))
             .collect();
-        theirs.sort_by_key(|(label, _)| *label);
-        let found = theirs
+        let there = theirs
             .iter()
-            .find(|(_, e)| e.shown.key == shown.key)
-            .or_else(|| theirs.iter().find(|(_, e)| !e.shown.pinned))
-            .map(|(label, e)| ((*label).clone(), e.shown.pinned));
-        let (label, new) = match found {
-            Some((label, pinned)) => {
-                shown.pinned = pinned;
-                (label, false)
+            .find(|(_, e)| e.key == shown.key)
+            .or_else(|| {
+                theirs
+                    .iter()
+                    .min_by_key(|(_, e)| e.id)
+                    .filter(|_| theirs.len() >= MAX_WINDOWS)
+            })
+            .map(|(label, _)| (*label).clone());
+        let new = there.is_none();
+        let label = there.unwrap_or_else(|| {
+            let mut n = 1;
+            while shelf.windows.contains_key(&format!("{PREFIX}{n}")) {
+                n += 1;
             }
-            None => {
-                shown.pinned = false;
-                let mut n = 1;
-                while shelf.windows.contains_key(&format!("{PREFIX}{n}")) {
-                    n += 1;
-                }
-                (format!("{PREFIX}{n}"), true)
-            }
-        };
+            format!("{PREFIX}{n}")
+        });
         let owner = owner.to_owned();
         shelf.windows.insert(label.clone(), Entry { owner, shown });
         (label, new)
@@ -137,7 +146,6 @@ impl Exhibits {
         let mut shelf = self.shelf();
         shelf.last += 1;
         shown.id = shelf.last;
-        shown.pinned = false;
         let entry = Entry {
             owner: label.to_owned(),
             shown: shown.clone(),
@@ -378,16 +386,15 @@ async fn find(
     text: String,
     document: u64,
 ) -> CommandResult<Option<Exhibit>> {
-    let project = latex_commands::project(state)?;
     let exhibit = |title: String, key: String, parts: Vec<Part>| Exhibit {
         id: 0,
         title,
-        pinned: false,
         parts,
         key,
     };
-    let (file, from, to, title) = match ask {
+    let (file, from, to, title, other) = match ask {
         Ask::File { file } => {
+            let project = latex_commands::project(state)?;
             let path = latex_commands::project_file(&project.dir, &file, false)?;
             let key = path.display().to_string();
             let shown = part(path, file.clone())
@@ -399,17 +406,26 @@ async fn find(
             from,
             to,
             title,
-        } => (file, from, to, title),
+            other,
+        } => (file, from, to, title, other),
+    };
+    let other_paper = other.is_some().then(|| latex_commands::other_paper(state));
+    let project = match &other_paper {
+        Some(paper) => paper.project.clone().ok_or_else(|| {
+            CommandError::Settings("Save the document as a .tex file first.".into())
+        })?,
+        None => latex_commands::project(state)?,
     };
     let path = latex_commands::project_file(&project.dir, &file, true)?;
-    let here = path == project.path;
+    let here = path == project.path && other.is_none();
     if here {
         state.sync_text(document, &text)?;
     }
-    let text = if here {
-        text
-    } else {
-        files::read_text_file(path.clone()).await?.text().to_owned()
+    let lang = other.as_ref().map(|_| latex_commands::other_lang(state));
+    let text = match other {
+        Some(text) => text,
+        None if here => text,
+        None => files::read_text_file(path.clone()).await?.text().to_owned(),
     };
     let from = utf16_to_byte(&text, from);
     let to = utf16_to_byte(&text, to).max(from);
@@ -420,7 +436,7 @@ async fn find(
         .iter()
         .map(|begin| text[..from].matches(begin).count())
         .sum();
-    let key = format!("{}\n{nth}\n{title}", path.display());
+    let key = format!("{lang:?}\n{}\n{nth}\n{title}", path.display());
     let mixed = ["{tabular", "{tikzpicture}", "{picture}", "\\input"]
         .iter()
         .any(|other| float.contains(other));
@@ -433,8 +449,11 @@ async fn find(
         return Ok(Some(exhibit(title, key, own)));
     }
     let offsets = lines_shown(&text, from, to);
-    if let Some((pdf, boxes)) = latex_commands::typeset(state, &path, here, &text, &offsets).await?
-    {
+    let typeset = match &other_paper {
+        Some(paper) => latex_commands::typeset_other(state, paper, &path, &text, &offsets).await?,
+        None => latex_commands::typeset(state, &path, here, &text, &offsets).await?,
+    };
+    if let Some((pdf, boxes)) = typeset {
         let boxes = regions(&boxes);
         if !boxes.is_empty() {
             let name = title.clone();
@@ -473,6 +492,7 @@ pub async fn exhibit_show(
     popout: bool,
     text: String,
     document: u64,
+    room: Option<Area>,
 ) -> CommandResult<Shown> {
     let Some(found) = find(&state, ask, text, document).await? else {
         return Ok(Shown {
@@ -481,7 +501,7 @@ pub async fn exhibit_show(
         });
     };
     let here = if popout {
-        open(&app, &exhibits, &window, found)?;
+        open(&app, &exhibits, &window, found, room)?;
         None
     } else {
         Some(exhibits.dock(window.label(), found))
@@ -492,29 +512,131 @@ pub async fn exhibit_show(
     })
 }
 
-/// Show `shown` in a window that belongs to `owner`, which keeps the focus.
+/// Show `shown` in a window of its own that belongs to `owner`, which keeps
+/// the focus, or in the one that shows it already. `room`: see [`room_of`].
 fn open<R: Runtime>(
     app: &AppHandle<R>,
     exhibits: &Exhibits,
     owner: &WebviewWindow<R>,
     shown: Exhibit,
+    room: Option<Area>,
 ) -> CommandResult<()> {
+    let _alone = exhibits
+        .opening
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let title = window_title(&shown.title);
-    let shape = shown.parts.first().and_then(|p| p.boxes.first()).cloned();
+    let shape = shown
+        .parts
+        .first()
+        .and_then(|p| p.boxes.first())
+        .map(|b| b.height / b.width.max(1.0));
     let (label, new) = exhibits.place(owner.label(), shown);
     if !new && let Some(there) = app.get_webview_window(&label) {
         let _ = there.set_title(&title);
         let _ = there.unminimize();
         let _ = there.show();
+        // Out from under the others.
+        let _ = there.set_focus();
         return app
             .emit_to(&label, EVENT_CHANGED, ())
             .map_err(|e| CommandError::Window(e.to_string()));
     }
-    let made = build(app, owner, &label, &title, shape.as_ref());
+    let made = build(app, owner, &label, &title, shape, room);
     if made.is_err() {
         exhibits.take(&label);
     }
     made.map_err(|e| CommandError::Window(e.to_string()))
+}
+
+/// A place on the screen in logical points: left, top, width, height.
+type Area = [f64; 4];
+
+/// Room for a title bar.
+const TITLE: f64 = 32.0;
+/// What the borders at the left and right add to a window's width. On
+/// Windows they are there to be dragged, and not seen.
+const BORDERS: f64 = if cfg!(windows) { 16.0 } else { 0.0 };
+/// Space between windows and around them.
+const GAP: f64 = 10.0;
+
+/// The size of the window (inside) for something `shape` times as high as
+/// wide (`None`: not known), so that four fit into `room`, two by two.
+fn window_size(room: Area, shape: Option<f64>) -> (f64, f64) {
+    /// The bar over the picture, and the space around the picture.
+    const BAR: f64 = 42.0 + 24.0;
+    let most = |side: f64, least: f64, most: f64| ((side - 3.0 * GAP) / 2.0).clamp(least, most);
+    let width = most(room[2], 360.0, 760.0) - BORDERS;
+    let height = (most(room[3], 260.0, 600.0) - TITLE).max(220.0);
+    let Some(shape) = shape.filter(|s| *s > 0.0) else {
+        return (width, height);
+    };
+    let wide = ((height - BAR) / shape).clamp(360.0_f64.min(width), width);
+    (wide, (wide * shape + BAR).clamp(180.0, height))
+}
+
+/// Where a window of `size` goes in `room`: a corner, the right ones first
+/// (clear of the text), that is the least covered by the windows at `taken`.
+/// With no corner left it goes a little beside the last one.
+fn window_place(room: Area, size: (f64, f64), taken: &[Area]) -> (f64, f64) {
+    let (width, height) = (size.0 + BORDERS, size.1 + TITLE);
+    let [left, top, wide, high] = room;
+    let right = (left + wide - width - GAP).max(left);
+    let bottom = (top + high - height - GAP).max(top);
+    let corners = [
+        (right, top + GAP),
+        (right, bottom),
+        (left + GAP, top + GAP),
+        (left + GAP, bottom),
+    ];
+    let covered = |&(x, y): &(f64, f64)| -> f64 {
+        let side =
+            |a: f64, len: f64, b: f64, other: f64| ((a + len).min(b + other) - a.max(b)).max(0.0);
+        taken
+            .iter()
+            .map(|t| side(x, width, t[0], t[2]) * side(y, height, t[1], t[3]))
+            .sum()
+    };
+    // Windows at two corners may touch: that is no cover.
+    if let Some(free) = corners.iter().find(|c| covered(c) < width * height * 0.05) {
+        return *free;
+    }
+    let step = 28.0 * (taken.len() % 8) as f64;
+    ((right - step).max(left), top + GAP + step)
+}
+
+/// The room the windows of `owner` go into on the screen: `inside` it (the
+/// text and the translation, so that the outline stays in reach), or all of
+/// the screen it is on when that is small.
+fn room_of<R: Runtime>(owner: &WebviewWindow<R>, inside: Option<Area>) -> Option<Area> {
+    let scale = owner.scale_factor().ok()?;
+    let area = |x: i32, y: i32, w: u32, h: u32| -> Area {
+        [x.into(), y.into(), w.into(), h.into()].map(|n: f64| n / scale)
+    };
+    let (at, size) = (owner.inner_position().ok()?, owner.inner_size().ok()?);
+    let mut room = area(at.x, at.y, size.width, size.height);
+    if let Some([left, top, width, height]) = inside {
+        room = [room[0] + left, room[1] + top, width, height];
+    }
+    let Some(monitor) = owner.current_monitor().ok().flatten() else {
+        return Some(room);
+    };
+    let work = monitor.work_area();
+    let screen = area(
+        work.position.x,
+        work.position.y,
+        work.size.width,
+        work.size.height,
+    );
+    Some(clip(room, screen).unwrap_or(screen))
+}
+
+/// The part of `room` on the screen, if four windows have room there.
+fn clip(room: Area, screen: Area) -> Option<Area> {
+    let (left, top) = (room[0].max(screen[0]), room[1].max(screen[1]));
+    let width = (room[0] + room[2]).min(screen[0] + screen[2]) - left;
+    let height = (room[1] + room[3]).min(screen[1] + screen[3]) - top;
+    (width >= 860.0 && height >= 600.0).then_some([left, top, width, height])
 }
 
 fn window_title(title: &str) -> String {
@@ -532,35 +654,37 @@ fn build<R: Runtime>(
     owner: &WebviewWindow<R>,
     label: &str,
     title: &str,
-    shape: Option<&PdfBox>,
+    shape: Option<f64>,
+    inside: Option<Area>,
 ) -> tauri::Result<()> {
-    const WIDTH: f64 = 760.0;
-    const BAR: f64 = 42.0;
-    let height = shape.map_or(560.0, |b| {
-        (WIDTH * b.height / b.width.max(1.0) + BAR + 24.0).clamp(240.0, 760.0)
-    });
+    let room = room_of(owner, inside);
+    let size = window_size(room.unwrap_or([0.0, 0.0, 1440.0, 860.0]), shape);
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
-        .inner_size(WIDTH, height)
+        .inner_size(size.0, size.1)
         .min_inner_size(280.0, 180.0)
         .focused(false);
-    // Over the right half of the document's window, clear of the text.
-    if let (Ok(scale), Ok(at), Ok(size)) = (
-        owner.scale_factor(),
-        owner.outer_position(),
-        owner.outer_size(),
-    ) {
-        let at = at.to_logical::<f64>(scale);
-        let size = size.to_logical::<f64>(scale);
-        let step = 28.0
-            * (app
-                .webview_windows()
-                .keys()
-                .filter(|l| is_viewer(l))
-                .count()
-                % 6) as f64;
-        let x = (at.x + size.width - WIDTH - 24.0 + step).max(at.x);
-        builder = builder.position(x, at.y + 110.0 + step);
+    if let Some(room) = room {
+        let taken: Vec<Area> = app
+            .webview_windows()
+            .iter()
+            .filter(|(l, w)| is_viewer(l) && w.is_visible().unwrap_or(false))
+            .filter_map(|(_, w)| {
+                let scale = w.scale_factor().ok()?;
+                let (at, size) = (w.outer_position().ok()?, w.outer_size().ok()?);
+                Some(
+                    [
+                        at.x.into(),
+                        at.y.into(),
+                        size.width.into(),
+                        size.height.into(),
+                    ]
+                    .map(|n: f64| n / scale),
+                )
+            })
+            .collect();
+        let (x, y) = window_place(room, size, &taken);
+        builder = builder.position(x, y);
     }
     // Above the document's window, also while that has the focus.
     if cfg!(any(target_os = "macos", windows)) {
@@ -607,23 +731,16 @@ pub fn exhibit_reveal(
     files::reveal_file(&file_of(&exhibits, window.label(), id, part)?)
 }
 
-/// Keep what the window shows: the next one opens in another window.
-#[tauri::command]
-pub fn exhibit_pin(window: WebviewWindow, exhibits: State<'_, Exhibits>, on: bool) {
-    if let Some(entry) = exhibits.shelf().windows.get_mut(window.label()) {
-        entry.shown.pinned = on;
-    }
-}
-
 /// Move what the document's window shows into a window of its own.
 #[tauri::command]
 pub async fn exhibit_pop(
     app: AppHandle,
     window: WebviewWindow,
     exhibits: State<'_, Exhibits>,
+    room: Option<Area>,
 ) -> CommandResult<()> {
     match exhibits.take(window.label()) {
-        Some(entry) => open(&app, &exhibits, &window, entry.shown),
+        Some(entry) => open(&app, &exhibits, &window, entry.shown, room),
         None => Ok(()),
     }
 }
@@ -713,7 +830,6 @@ mod tests {
         Exhibit {
             id: 0,
             title: key.into(),
-            pinned: false,
             parts: Vec::new(),
             key: key.into(),
         }
@@ -777,6 +893,7 @@ mod tests {
                 from,
                 to: from + float.len(),
                 title: "Figure".into(),
+                other: None,
             };
             found.push(find(&state, ask, text.clone(), document).await.unwrap());
         }
@@ -841,17 +958,13 @@ mod tests {
     }
 
     #[test]
-    fn one_window_is_used_again_unless_it_is_pinned() {
+    fn each_has_a_window_of_its_own() {
         let all = Exhibits::default();
         assert_eq!(all.place("main", shown("a")), ("view-1".into(), true));
-        assert_eq!(all.place("main", shown("b")), ("view-1".into(), false));
-        assert_eq!(all.at("view-1").unwrap().title, "b");
-        all.shelf().windows.get_mut("view-1").unwrap().shown.pinned = true;
-        assert_eq!(all.place("main", shown("c")), ("view-2".into(), true));
-        assert_eq!(all.place("main", shown("d")), ("view-2".into(), false));
-        // Shown in a pinned window already: there, and it stays pinned.
-        assert_eq!(all.place("main", shown("b")), ("view-1".into(), false));
-        assert!(all.at("view-1").unwrap().pinned);
+        assert_eq!(all.place("main", shown("b")), ("view-2".into(), true));
+        // Asked for again: where it is.
+        assert_eq!(all.place("main", shown("a")), ("view-1".into(), false));
+        assert_eq!(all.at("view-2").unwrap().title, "b");
         // Another document's window has its own.
         assert_eq!(all.place("doc-2", shown("a")), ("view-3".into(), true));
         let ids: std::collections::HashSet<u64> = ["view-1", "view-2", "view-3"]
@@ -863,7 +976,82 @@ mod tests {
         // Shown in the document's own window, it takes none of them.
         all.dock("main", shown("a"));
         assert_eq!(all.windows_of("main").len(), 2);
-        assert_eq!(all.place("main", shown("e")), ("view-2".into(), false));
+        // The first closed: its label is free again.
+        all.take("view-1");
+        assert_eq!(all.place("main", shown("c")), ("view-1".into(), true));
+        // As many as there may be: the one shown longest ago gives way.
+        for i in 3..=MAX_WINDOWS {
+            assert!(all.place("main", shown(&format!("more {i}"))).1);
+        }
+        assert_eq!(all.windows_of("main").len(), MAX_WINDOWS);
+        assert_eq!(all.place("main", shown("b")), ("view-2".into(), false));
+        assert_eq!(all.place("main", shown("new")), ("view-1".into(), false));
+        assert_eq!(all.windows_of("main").len(), MAX_WINDOWS);
+    }
+
+    #[test]
+    fn four_windows_are_seen_at_once() {
+        for room in [
+            [0.0, 38.0, 1512.0, 905.0],
+            [0.0, 25.0, 1280.0, 695.0],
+            [-1920.0, 0.0, 1920.0, 1040.0],
+            [0.0, 0.0, 1366.0, 728.0],
+        ] {
+            // A wide table, one in a column, and two pictures.
+            let mut taken: Vec<Area> = Vec::new();
+            for shape in [Some(0.5), Some(1.35), None, None] {
+                let size = window_size(room, shape);
+                let (x, y) = window_place(room, size, &taken);
+                let area = [x, y, size.0 + BORDERS, size.1 + TITLE];
+                assert!(x >= room[0] && x + area[2] <= room[0] + room[2], "{area:?}");
+                assert!(y >= room[1] && y + area[3] <= room[1] + room[3], "{area:?}");
+                for t in &taken {
+                    let apart = x >= t[0] + t[2]
+                        || t[0] >= x + area[2]
+                        || y >= t[1] + t[3]
+                        || t[1] >= y + area[3];
+                    assert!(apart, "{area:?} over {t:?} in {room:?}");
+                }
+                taken.push(area);
+            }
+            // The first is at the right, clear of the text.
+            assert!(taken[0][0] > room[0] + room[2] / 2.0 - 1.0);
+            // A fifth lies over the others, inside the room.
+            let size = window_size(room, None);
+            let (x, y) = window_place(room, size, &taken);
+            assert!(x >= room[0] && y >= room[1]);
+            // A place given up is used again.
+            let second = taken.remove(1);
+            let (x, y) = window_place(room, window_size(room, Some(1.35)), &taken);
+            assert_eq!((x, y), (second[0], second[1]));
+        }
+    }
+
+    #[test]
+    fn a_small_window_leaves_its_viewers_the_screen() {
+        let screen = [0.0, 25.0, 1512.0, 900.0];
+        // The text beside the sidebar, below the toolbar.
+        let text = [240.0, 105.0, 1272.0, 790.0];
+        assert_eq!(clip(text, screen), Some(text));
+        // Partly off the screen: what is on it.
+        assert_eq!(
+            clip([400.0, 105.0, 1272.0, 790.0], screen),
+            Some([400.0, 105.0, 1112.0, 790.0])
+        );
+        assert_eq!(clip([240.0, 105.0, 700.0, 790.0], screen), None);
+        assert_eq!(clip([240.0, 500.0, 1272.0, 790.0], screen), None);
+    }
+
+    #[test]
+    fn a_window_has_the_shape_of_what_it_shows() {
+        let room = [0.0, 0.0, 1512.0, 900.0];
+        let (w, h) = window_size(room, Some(0.25));
+        assert!((w * 0.25 + 66.0 - h).abs() < 1.0, "{w} {h}");
+        // High and narrow: narrower rather than cut off.
+        let (w, h) = window_size(room, Some(1.35));
+        assert!(w < 740.0 && w * 1.35 + 66.0 >= h - 1.0, "{w} {h}");
+        // A long table of a page: still a window to read in.
+        assert_eq!(window_size(room, Some(9.0)).0, 360.0);
     }
 
     fn paper(name: &str) -> (PathBuf, crate::state::Doc) {
@@ -899,6 +1087,7 @@ mod tests {
                 from: units(from),
                 to: units(from + part.len()),
                 title: "T".into(),
+                other: None,
             }
         };
         let get = |ask| find(&state, ask, text.clone(), document);
@@ -953,6 +1142,7 @@ mod tests {
                     from,
                     to: from + float.len(),
                     title: "T".into(),
+                    other: None,
                 };
                 let found = find(&state, ask, text.clone(), document)
                     .await
@@ -967,6 +1157,237 @@ mod tests {
                 assert!(b.top < 200.0, "at the top of its column, {file}: {b:?}");
             }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What the outline in the other language asks for: the environment
+    /// `start` begins in `file` of it.
+    fn ask_other(sources: &crate::paper_view::OtherSources, file: &str, start: &str) -> Ask {
+        let text = sources
+            .project
+            .iter()
+            .flat_map(|p| &p.files)
+            .find(|f| f.file == file)
+            .map_or(&sources.text, |f| &f.text)
+            .clone();
+        let from = text
+            .find(start)
+            .unwrap_or_else(|| panic!("{start} in {text}"));
+        let end = if start.contains("table") {
+            "\\end{table}"
+        } else {
+            "\\end{figure}"
+        };
+        let to = from + text[from..].find(end).unwrap() + end.len();
+        let units = |at: usize| text[..at].encode_utf16().count();
+        Ask::Float {
+            file: file.into(),
+            from: units(from),
+            to: units(to),
+            title: "T".into(),
+            other: Some(text),
+        }
+    }
+
+    fn main_file(chinese: bool, body: &str) -> String {
+        let (class, words) = if chinese {
+            (
+                "\\documentclass[fontset=fandol]{ctexart}",
+                "这是论文的中文版本，正文用中文写成。",
+            )
+        } else {
+            (
+                "\\documentclass{article}",
+                "This is the English version of the paper.",
+            )
+        };
+        format!(
+            "{class}\n\\usepackage{{booktabs,graphicx}}\n\\begin{{document}}\n{words}\n\n{body}\n\\end{{document}}\n"
+        )
+    }
+
+    fn picture(name: &str, caption: &str) -> String {
+        format!(
+            "\\begin{{figure}}\n\\includegraphics{{figs/{name}}}\n\\caption{{{caption}}}\n\\end{{figure}}\n"
+        )
+    }
+
+    /// The Chinese paper's figure is the picture its own text names, for a
+    /// paired file, a part of a paper with a Chinese main file, and a part
+    /// without one.
+    #[tokio::test]
+    async fn the_other_language_shows_its_own_picture() {
+        let (dir, state) = paper("other");
+        std::fs::write(dir.join("figs/plot-zh.png"), b"\x89PNG").unwrap();
+        let en = picture("plot", "The plot.");
+        let zh = picture("plot-zh", "结果图，由作者绘制。");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let shown = async |start: &str, file: &str| {
+            let sources = crate::paper_view::other_sources(&state);
+            let ask = ask_other(&sources, file, start);
+            let document = state.engine.document();
+            let text = state.engine.text();
+            let found = find(&state, ask, text, document).await.unwrap().unwrap();
+            (sources.current, found)
+        };
+
+        write("main.tex", &main_file(false, &en));
+        write("main_zh.tex", &main_file(true, &zh));
+        crate::commands::open_path(&state, dir.join("main.tex"))
+            .await
+            .unwrap();
+        crate::pair_tests::settle(&state).await;
+        let (current, other) = shown("\\begin{figure}", "main_zh.tex").await;
+        assert_eq!(current, "main_zh.tex");
+        assert_eq!(other.parts[0].path, dir.join("figs/plot-zh.png"));
+        // The English one is another figure: both can be open.
+        let text = state.engine.text();
+        let from = text.find("\\begin{figure}").unwrap();
+        let ask = Ask::Float {
+            file: "main.tex".into(),
+            from,
+            to: from + en.trim_end().len(),
+            title: "T".into(),
+            other: None,
+        };
+        let own = find(&state, ask, text, state.engine.document())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.parts[0].path, dir.join("figs/plot.png"));
+        assert_ne!(own.key, other.key);
+        // The Chinese file open: the English one is the other.
+        crate::commands::open_path(&state, dir.join("main_zh.tex"))
+            .await
+            .unwrap();
+        crate::pair_tests::settle(&state).await;
+        let (current, other) = shown("\\begin{figure}", "main.tex").await;
+        assert_eq!(current, "main.tex");
+        assert_eq!(other.parts[0].path, dir.join("figs/plot.png"));
+
+        // Parts, with a main file in each language.
+        write(
+            "part.tex",
+            &format!("The English part of the paper.\n\n{en}"),
+        );
+        write("part_zh.tex", &format!("论文这一部分的中文版本。\n\n{zh}"));
+        write("main.tex", &main_file(false, "\\input{part}"));
+        write("main_zh.tex", &main_file(true, "\\input{part_zh}"));
+        crate::commands::open_path(&state, dir.join("part.tex"))
+            .await
+            .unwrap();
+        crate::pair_tests::settle(&state).await;
+        let (current, other) = shown("\\begin{figure}", "part_zh.tex").await;
+        assert_eq!(current, "part_zh.tex");
+        assert_eq!(other.parts[0].path, dir.join("figs/plot-zh.png"));
+        let files = crate::paper_view::other_sources(&state).project.unwrap();
+        assert_eq!(files.root, "main_zh.tex");
+        assert!(files.files.iter().any(|f| f.file == "part_zh.tex"));
+
+        // No main file in Chinese: the part's Chinese in the paper there is.
+        std::fs::remove_file(dir.join("main_zh.tex")).unwrap();
+        crate::commands::open_path(&state, dir.join("part.tex"))
+            .await
+            .unwrap();
+        crate::pair_tests::settle(&state).await;
+        let (current, other) = shown("\\begin{figure}", "part.tex").await;
+        assert_eq!(current, "part.tex");
+        assert_eq!(other.parts[0].path, dir.join("figs/plot-zh.png"));
+        // The main file open: the part is still the author's Chinese one.
+        crate::commands::open_path(&state, dir.join("main.tex"))
+            .await
+            .unwrap();
+        crate::pair_tests::settle(&state).await;
+        let (_, other) = shown("\\begin{figure}", "part.tex").await;
+        assert_eq!(other.parts[0].path, dir.join("figs/plot-zh.png"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Outside a project there is a text to outline, and no figure to show.
+    #[tokio::test]
+    async fn a_note_has_an_outline_in_the_other_language_too() {
+        let (dir, state) = paper("note");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "# A heading\n\nA paragraph of the note.\n").unwrap();
+        crate::commands::open_path(&state, path).await.unwrap();
+        crate::pair_tests::settle(&state).await;
+        let sources = crate::paper_view::other_sources(&state);
+        assert!(sources.project.is_none());
+        assert!(sources.text.starts_with("# "), "{}", sources.text);
+        assert_ne!(sources.text, state.engine.text(), "translated");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Really built: the table of the Chinese PDF, from a paired file, from
+    /// the translation, of a part, and with a main file of its own.
+    #[tokio::test]
+    #[ignore = "needs a TeX distribution"]
+    async fn a_table_is_found_in_the_other_pdf() {
+        let (dir, state) = paper("other-tex");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let table_zh = TABLE.replace("Results.", "各方法的结果。");
+        let filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.\n\n".repeat(6);
+        let filler_zh = "这一段用来占据版面，使表格不在第一行。\n\n".repeat(6);
+        let check = async |file: &str, case: &str| {
+            let sources = crate::paper_view::other_sources(&state);
+            let ask = ask_other(&sources, file, "\\begin{table}");
+            let document = state.engine.document();
+            let found = find(&state, ask, state.engine.text(), document)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("{case}: not in the PDF"));
+            let zh = latex_commands::pdf_of(&state, latex_commands::Lang::Zh).unwrap();
+            assert_eq!(found.parts[0].path, zh, "{case}");
+            let boxes = &found.parts[0].boxes;
+            assert_eq!(boxes.len(), 1, "{case}: {boxes:?}");
+            assert!(
+                (40.0..130.0).contains(&boxes[0].height),
+                "{case}: {boxes:?}"
+            );
+        };
+        let open = async |name: &str| {
+            crate::commands::open_path(&state, dir.join(name))
+                .await
+                .unwrap();
+            crate::pair_tests::settle(&state).await;
+            crate::pdf_click_tests::build(&state, latex_commands::Lang::Zh).await;
+        };
+
+        // From the translation, the table in the open file and in a part.
+        write(
+            "part.tex",
+            &format!("The English part of the paper.\n\n{TABLE}"),
+        );
+        write(
+            "main.tex",
+            &main_file(false, &format!("{filler}{TABLE}\n\\input{{part}}")),
+        );
+        open("part.tex").await;
+        check("part.tex", "a part, translated").await;
+        check("main.tex", "the main file around it").await;
+        open("main.tex").await;
+        check("main.tex", "the main file, translated").await;
+        check("part.tex", "its part, from the cache").await;
+        // The part has a Chinese file of its own.
+        write(
+            "part_zh.tex",
+            &format!("论文这一部分的中文版本。\n\n{table_zh}"),
+        );
+        open("main.tex").await;
+        check("part.tex", "its part's own Chinese file").await;
+
+        // A paired main file, also with an edit not saved.
+        write(
+            "main_zh.tex",
+            &main_file(true, &format!("{filler_zh}{table_zh}\n\\input{{part_zh}}")),
+        );
+        open("main.tex").await;
+        check("main_zh.tex", "a paired file").await;
+        check("part_zh.tex", "a part of the paired file").await;
+        // The part open, its main file in Chinese as saved.
+        open("part.tex").await;
+        check("part_zh.tex", "a paired part").await;
+        check("main_zh.tex", "the Chinese main file").await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -998,11 +1419,10 @@ mod tests {
             labels.sort();
             labels
         };
-        open(&handle, &all, &main, shown("a")).unwrap();
-        open(&handle, &all, &main, shown("b")).unwrap();
+        open(&handle, &all, &main, shown("a"), None).unwrap();
+        open(&handle, &all, &main, shown("a"), None).unwrap();
         assert_eq!(views(), ["view-1"]);
-        all.shelf().windows.get_mut("view-1").unwrap().shown.pinned = true;
-        open(&handle, &all, &main, shown("c")).unwrap();
+        open(&handle, &all, &main, shown("c"), None).unwrap();
         assert_eq!(views(), ["view-1", "view-2"]);
         let second = handle.get_webview_window("view-2").unwrap();
         dock(&handle, &all, &second).unwrap();

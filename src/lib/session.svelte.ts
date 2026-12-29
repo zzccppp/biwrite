@@ -156,9 +156,11 @@ export class Session {
 
   flash(message: string): void {
     this.notice = message;
-    const shown = message;
-    setTimeout(() => {
-      if (this.notice === shown) this.notice = null;
-    }, 6000);
+    setTimeout(() => this.unflash(message), 6000);
+  }
+
+  /** Take `message` away, if it is still shown. */
+  unflash(message: string): void {
+    if (this.notice === message) this.notice = null;
   }
 }

@@ -435,6 +435,7 @@ pub async fn latex_reset_bin(state: Doc) -> CommandResult<TexStatus> {
 // ── The project ──────────────────────────────────────────────────────
 
 /// The open document's project: root file, folder and engine.
+#[derive(Clone)]
 pub(crate) struct Project {
     /// The open `.tex` file.
     pub(crate) path: PathBuf,
@@ -930,6 +931,11 @@ fn text_now(state: &Document, lang: Lang, direction: Direction, text: &str) -> O
     }
     // Paragraphs waiting out the translation delay go now.
     state.engine.translate_held();
+    other_now(state)
+}
+
+/// [`text_now`] for the language not edited. Asks for no translation.
+fn other_now(state: &Document) -> Option<Now> {
     {
         let fs = state.file();
         if let Some(pair) = fs.pair.as_ref() {
@@ -2765,6 +2771,165 @@ pub async fn latex_forward(
         .map_err(|e| fail(e.to_string()))
 }
 
+/// The language the open document is not edited in.
+pub(crate) fn other_lang(state: &Document) -> Lang {
+    match source_lang(state.engine.direction()) {
+        Lang::En => Lang::Zh,
+        Lang::Zh => Lang::En,
+    }
+}
+
+/// The paper in the language not edited, as its PDF would be built now.
+pub(crate) struct OtherPaper {
+    /// `None` for a document outside a LaTeX project.
+    pub project: Option<Project>,
+    /// The text of `project.path`: the open document's in that language
+    /// (its root's, as saved, where the paper has a root of its own in it).
+    pub text: String,
+    /// The language of the project's own files is the other one: a part is
+    /// what [`part_in`] gives toward this.
+    pub toward: Option<Direction>,
+}
+
+/// Asks for no translation.
+pub(crate) fn other_paper(state: &Document) -> OtherPaper {
+    let lang = other_lang(state);
+    let (pair, home) = {
+        let fs = state.file();
+        let pair = fs
+            .pair
+            .as_ref()
+            .map(|p| (p.path.clone(), p.file.text().to_owned()));
+        (pair, fs.home)
+    };
+    if let Some((path, saved)) = pair {
+        let text = other_now(state).map_or_else(|| saved.clone(), |now| now.text);
+        let theirs = project_of(state, &path, saved).ok();
+        // The paired part of a paper whose main file has no version in that
+        // language: the paper around it is the open document's.
+        let alone = theirs.as_ref().is_none_or(|p| {
+            p.path != p.root && !latex::project::reaches(&p.root, &p.root_text, &p.path)
+        });
+        if alone && let Ok(ours) = project(state) {
+            return OtherPaper {
+                project: Some(ours),
+                text,
+                toward: Some(match lang {
+                    Lang::Zh => Direction::EnZh,
+                    Lang::En => Direction::ZhEn,
+                }),
+            };
+        }
+        return OtherPaper {
+            project: theirs,
+            text,
+            toward: None,
+        };
+    }
+    let translated = lang != source_lang(home);
+    if translated
+        && let Some(root) = root_in(state, lang)
+        && let Ok(saved) = std::fs::read_to_string(&root)
+        && let Ok(project) = project_of(state, &root, saved.clone())
+    {
+        return OtherPaper {
+            project: Some(project),
+            text: saved,
+            toward: None,
+        };
+    }
+    OtherPaper {
+        project: project(state).ok(),
+        text: state.engine.compose_mirror().text,
+        toward: translated.then_some(match lang {
+            Lang::Zh => Direction::EnZh,
+            Lang::En => Direction::ZhEn,
+        }),
+    }
+}
+
+/// The project's part `file`, which holds `text`, in the target language of
+/// `toward`, as [`stage_parts`] gives it to TeX: its own file in that
+/// language, else what the translations in the cache make of it.
+pub(crate) fn part_in(state: &Document, file: &Path, text: String, toward: Direction) -> String {
+    let in_lang =
+        |text: &str| crate::pairing::is_chinese(text) == matches!(toward, Direction::EnZh);
+    if in_lang(&text) {
+        return text;
+    }
+    // A main file that lacks the open part is built from the translations.
+    if !latex::is_main(&text)
+        && let Some((_, own)) = own_part(state, file, toward)
+    {
+        return own;
+    }
+    let mirror = state.engine.compose_cached(&text, Mode::Latex, toward);
+    if mirror.pairs.len() > mirror.untranslated {
+        mirror.text
+    } else {
+        text
+    }
+}
+
+/// The file that stands for the part `file` in the target language of
+/// `toward`, with its text.
+fn own_part(state: &Document, file: &Path, toward: Direction) -> Option<(PathBuf, String)> {
+    let own = crate::pairing::mirror_path(state, file)?;
+    let text = std::fs::read_to_string(&own).ok()?;
+    (crate::pairing::is_chinese(&text) == matches!(toward, Direction::EnZh))
+        .then(|| (canonical(&own), text))
+}
+
+/// The PDF of the language not edited, and the boxes it has for each of the
+/// lines at `offsets` (bytes) of `text`: the project's file at `path` in
+/// that language (see [`other_paper`]). `None`: there is no such PDF now.
+pub(crate) async fn typeset_other(
+    state: &Document,
+    paper: &OtherPaper,
+    path: &Path,
+    text: &str,
+    offsets: &[usize],
+) -> CommandResult<Option<(PathBuf, Vec<Vec<PdfBox>>)>> {
+    let lang = other_lang(state);
+    if !build_is_current(state, lang) {
+        return Ok(None);
+    }
+    let place = {
+        let builds = state.latex.builds();
+        builds.get(&lang).and_then(|build| {
+            let pdf = build.pdf.clone()?;
+            let document = paper.project.as_ref().is_some_and(|p| p.path == path)
+                && !build.doc_file.as_os_str().is_empty();
+            // What TeX read for the file, and its text.
+            let (input, compiled) = if document {
+                (build.doc_file.clone(), build.basis.compiled.clone())
+            } else {
+                let input = match build.parts.iter().find(|c| c.file == path) {
+                    Some(part) => part.copy.clone(),
+                    None => paper
+                        .toward
+                        .and_then(|toward| own_part(state, path, toward))
+                        .map_or_else(|| path.to_path_buf(), |own| own.0),
+                };
+                let compiled = std::fs::read_to_string(&input).ok()?;
+                (input, compiled)
+            };
+            let lines: Vec<usize> = offsets
+                .iter()
+                .map(|&at| map_line(text, &compiled, line_of(text, at) + 1))
+                .collect();
+            Some((pdf, input, lines))
+        })
+    };
+    let Some((pdf, input, lines)) = place else {
+        return Ok(None);
+    };
+    Ok(Some((
+        pdf.clone(),
+        boxes_of(state, &pdf, &input, &lines).await?,
+    )))
+}
+
 /// The PDF of the edited language, and the boxes it has for each of the
 /// lines at `offsets` (bytes) of `text`: of the project's file at `path`, as
 /// in the editor (`here`) or as saved. `None`: there is no such PDF now.
@@ -2807,6 +2972,19 @@ pub(crate) async fn typeset(
     let Some((pdf, input, lines)) = place else {
         return Ok(None);
     };
+    Ok(Some((
+        pdf.clone(),
+        boxes_of(state, &pdf, &input, &lines).await?,
+    )))
+}
+
+/// The boxes `pdf` has for each of `lines` (from 1) of the file `input`.
+async fn boxes_of(
+    state: &Document,
+    pdf: &Path,
+    input: &Path,
+    lines: &[usize],
+) -> CommandResult<Vec<Vec<PdfBox>>> {
     let tc = require_toolchain(state).await?;
     let mut boxes = Vec::with_capacity(lines.len());
     // A few at a time: each is a process of its own.
@@ -2814,7 +2992,7 @@ pub(crate) async fn typeset(
         let asked: Vec<_> = some
             .iter()
             .map(|&line| {
-                let (tc, pdf, input) = (tc.clone(), pdf.clone(), input.clone());
+                let (tc, pdf, input) = (tc.clone(), pdf.to_owned(), input.to_owned());
                 tokio::spawn(async move {
                     latex::synctex::forward(&tc, &pdf, &input, line as u32, 0).await
                 })
@@ -2827,7 +3005,7 @@ pub(crate) async fn typeset(
             boxes.push(found.map_err(|e| fail(e.to_string()))?);
         }
     }
-    Ok(Some((pdf, boxes)))
+    Ok(boxes)
 }
 
 /// The sentence at `line` (1-based) of a freshly opened file that matches

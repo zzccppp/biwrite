@@ -2,17 +2,26 @@
 export type Job = (current: () => boolean) => Promise<void>;
 
 /** One job at a time. One asked for while another runs follows it, only the
- * last of several. Jobs report their own errors. */
+ * last of several. Each request ends when no job is left. Jobs report their
+ * own errors. */
 export class LastRequest {
   #turn = 0;
   #running = false;
   #next: Job | null = null;
+  #ended: Promise<void> = Promise.resolve();
 
-  async run(job: Job): Promise<void> {
-    if (this.#running) {
-      this.#next = job;
-      return;
-    }
+  run(job: Job): Promise<void> {
+    if (this.#running) this.#next = job;
+    else this.#ended = this.#start(job);
+    return this.#ended;
+  }
+
+  /** Ends with the jobs asked for until now. */
+  get ended(): Promise<void> {
+    return this.#ended;
+  }
+
+  async #start(job: Job): Promise<void> {
     const turn = ++this.#turn;
     const current = () => turn === this.#turn;
     this.#running = true;

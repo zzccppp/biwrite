@@ -373,7 +373,11 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
 * The optional sidebar requests a filtered project tree with `latex_files`
   and reads included text with `latex_sources` while the outline is open.
   TypeScript combines the saved sources with the live CodeMirror document
-  to list sections, figures and tables in reading order. The file tree
+  to list sections, figures and tables in reading order. For the outline in
+  the language not edited, `latex_other_sources` gives the texts the PDF of
+  that language would be built from (the paired file, the root in that
+  language, or the translations in the cache) and asks for none. An entry is
+  matched with the edited text by its label, else by its place. The file tree
   uses `latex_open` for TeX, `exhibit_show` for pictures and
   `latex_reveal_file` for other files.
   Layout and per-project folder visibility stay in local storage.
@@ -382,8 +386,12 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
   something, since lines without output snap to the text around them, and
   the boxes are joined page by page. It is shown in a viewer window
   (`view-N`), which has no document and mounts `ExhibitWindow` instead of
-  `App`, or in the document's window by the same `ExhibitFrame`. A viewer
-  belongs to the window that opened it and closes with it.
+  `App`, or in the document's window by the same `ExhibitFrame`. Each has a
+  window of its own, placed in the corner of the text area (or of the
+  screen, when the area is small) that the others leave free. A viewer belongs to
+  the window that opened it and closes with it. One asked for while the PDF
+  is missing waits for the build that runs, or for one build shared by all
+  that wait.
 
 * The PDF pane keeps the canvases of the pages in view and of the two
   nearest finished ones, and the text layers of all pages read so far, so

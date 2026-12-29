@@ -6,8 +6,8 @@
   import { t } from "../i18n.svelte";
   import { latexIpc } from "../ipc";
   import type { LatexStore } from "../latex.svelte";
-  import { activeEntry, buildOutline, findEntry, updatedEntry, type OutlineEntry } from "../outline";
-  import type { Mode, ProjectView } from "../types";
+  import { activeEntry, buildOutline, findEntry, twinEntry, updatedEntry, type OutlineEntry, type OutlineScope } from "../outline";
+  import type { Direction, Mode, OtherSources, PdfLang, ProjectView } from "../types";
   import SidebarSplitter from "./SidebarSplitter.svelte";
   import SidebarTree from "./SidebarTree.svelte";
 
@@ -15,6 +15,10 @@
     latex: LatexStore;
     project: ProjectView | null;
     mode: Mode;
+    direction: Direction;
+    document: number;
+    /** Translations there: the outline in the other language follows them. */
+    translated: number;
     source?: Text;
     synced?: Text;
     cursor: number;
@@ -24,7 +28,7 @@
     ongoto: (from: number) => void;
     onerror: (error: unknown) => void;
   }
-  let { latex, project, mode, source, synced, cursor, onfile, onexhibit, ongoto, onerror }: Props = $props();
+  let { latex, project, mode, direction, document, translated, source, synced, cursor, onfile, onexhibit, ongoto, onerror }: Props = $props();
 
   function size(key: string, min: number, max: number, fallback: number): number {
     const n = Number(readSidebar(key));
@@ -37,11 +41,12 @@
   let split = $state(size("split", 15, 85, 50));
   let filesClosed = $state(readSidebar("filesClosed") === "1");
   let outlineClosed = $state(readSidebar("outlineClosed") === "1");
-  let showFloats = $state(readSidebar("view") === "floats");
+  const SCOPES: OutlineScope[] = ["all", "sections", "floats"];
+  let scope = $state<OutlineScope>(SCOPES.find(item => item === readSidebar("scope")) ?? "all");
   const maxWidth = $derived(Math.min(420, Math.floor(windowWidth * 0.32)));
   const actualWidth = $derived(Math.min(maxWidth, width));
   const divided = $derived(project && !filesClosed && !outlineClosed);
-  const floats = $derived(mode === "latex" && showFloats);
+  const view = $derived<OutlineScope>(mode === "latex" ? scope : "sections");
   const folder = $derived(project?.folder ?? "");
   const current = $derived(project?.current ?? "");
   const identity = $derived(JSON.stringify([folder, project?.root, mode]));
@@ -51,7 +56,7 @@
   $effect(() => saveSidebar("filesClosed", filesClosed ? "1" : "0"));
   $effect(() => saveSidebar("outlineClosed", outlineClosed ? "1" : "0"));
   $effect(() => saveSidebar("paperOnly", latex.paperOnly ? "1" : "0"));
-  $effect(() => saveSidebar("view", showFloats ? "floats" : "sections"));
+  $effect(() => saveSidebar("scope", scope));
 
   let refresh = $state(0);
   const hidden = $derived(latex.hidden);
@@ -144,9 +149,68 @@
     }
   });
 
-  const entries = $derived((floats ? parsed?.floats : parsed?.sections) ?? []);
+  // The outline in the language not edited: of its own file, or of the
+  // translation. Another paper starts in the language edited.
+  const own = $derived<PdfLang>(direction === "zh-en" ? "zh" : "en");
+  let wanted = $state<PdfLang>();
+  const shown = $derived(wanted ?? own);
+  let others = $state.raw<OtherSources>();
+  /** Requests sent, and the last one whose answer is shown. */
+  let sent = 0;
+  let answered = 0;
+  /** When the next one goes out. */
+  let due = 0;
+  const paper = $derived(folder || String(document));
+  $effect(() => {
+    void paper;
+    untrack(() => {
+      wanted = undefined;
+      others = undefined;
+      answered = sent;
+    });
+  });
+
+  function switchLang(): void {
+    const next = shown === "zh" ? "en" : "zh";
+    wanted = next === own ? undefined : next;
+    // Kept from before the languages were swapped, they are in this one.
+    others = undefined;
+    answered = sent;
+  }
+
+  $effect(() => {
+    if (shown === own || outlineClosed || latex.loadingProject) {
+      due = 0;
+      return;
+    }
+    void refresh;
+    void synced;
+    void translated;
+    // At once the first time, then at most twice a second.
+    due ||= performance.now() + (untrack(() => others) ? 500 : 0);
+    const timer = setTimeout(() => {
+      due = 0;
+      const id = ++sent;
+      latexIpc.otherSources().then(result => {
+        if (id <= answered) return;
+        answered = id;
+        others = result;
+      }).catch(err => { if (id > answered) onerror(err); });
+    }, Math.max(0, due - performance.now()));
+    return () => clearTimeout(timer);
+  });
+  const other = $derived.by(() => {
+    if (shown === own || !others) return undefined;
+    const { current, text, project: sources } = others;
+    const files = sources && { root: sources.root, current, files: sources.files.map(item => item.file) };
+    return buildOutline(text, mode, files, sources);
+  });
+
+  const mine = $derived(parsed?.[view] ?? []);
+  const entries = $derived(other?.[view] ?? mine);
   // While opening another file, the new cursor has no position in the old tree.
-  const active = $derived(activeEntry(entries, current, latex.loadingProject ? parsedCursor : cursor, floats));
+  const here = $derived(activeEntry(mine, current, latex.loadingProject ? parsedCursor : cursor, view));
+  const active = $derived((here && other ? twinEntry(mine, entries, here) : here)?.id ?? null);
   $effect(() => {
     if (!latex.loadingProject) parsedCursor = cursor;
   });
@@ -160,17 +224,29 @@
       else if (node.kind === "file") latexIpc.revealFile(node.id).catch(onerror);
       return;
     }
+    if (other && others) {
+      const ask = askFor(node, others.project?.files.find(item => item.file === node.file)?.text ?? others.text);
+      const theirs = entries;
+      if (source !== parsedDoc) compute();
+      const target = twinEntry(theirs, mine, node);
+      if (target) await goto(target);
+      if (ask) onexhibit(ask);
+      return;
+    }
     const pending = edits;
     if (source !== parsedDoc) compute();
     const target = pending && node.file === current
       ? updatedEntry(entries, node, pending)
       : findEntry(entries, node.id);
     if (!target) return;
-    if (target.file !== current) await onfile(target.file, target.kind === "include" ? 0 : target.line);
-    else if (target.kind === "include") return;
-    else ongoto(target.from);
+    await goto(target);
     const ask = askFor(target);
     if (ask) onexhibit(ask);
+  }
+
+  async function goto(target: OutlineEntry): Promise<void> {
+    if (target.file !== current) await onfile(target.file, target.kind === "include" ? 0 : target.line);
+    else if (target.kind !== "include") ongoto(target.from);
   }
 </script>
 
@@ -207,10 +283,16 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
         {t("sidebar.outline")}
       </button>
+      {#if mode !== "plain"}
+        <button class="lang" lang={shown === "zh" ? "zh-CN" : "en"} onclick={switchLang}
+          title={t(shown === "zh" ? "sidebar.inEnglish" : "sidebar.inChinese")}
+          aria-label={t(shown === "zh" ? "sidebar.inEnglish" : "sidebar.inChinese")}>{shown === "zh" ? "中" : "EN"}</button>
+      {/if}
       {#if mode === "latex"}
         <div class="scope" role="group" aria-label={t("sidebar.outline")}>
-          <button aria-pressed={!floats} onclick={() => (showFloats = false)}>{t("sidebar.sections")}</button>
-          <button aria-pressed={floats} title={t("sidebar.floatsTitle")} onclick={() => (showFloats = true)}>{t("sidebar.floats")}</button>
+          <button aria-pressed={scope === "all"} title={t("sidebar.allTitle")} onclick={() => (scope = "all")}>{t("sidebar.all")}</button>
+          <button aria-pressed={scope === "sections"} onclick={() => (scope = "sections")}>{t("sidebar.sections")}</button>
+          <button aria-pressed={scope === "floats"} title={t("sidebar.floatsTitle")} onclick={() => (scope = "floats")}>{t("sidebar.floats")}</button>
         </div>
       {/if}
     </header>
@@ -218,7 +300,7 @@
       {#if entries.length}
         <SidebarTree closed={outlineClosed} nodes={entries} selected={active} label={t("sidebar.outline")} onactivate={activate} />
       {:else}
-        <div class="empty">{t(floats ? "sidebar.noFloats" : "sidebar.empty")}</div>
+        <div class="empty">{t(view === "floats" ? "sidebar.noFloats" : "sidebar.empty")}</div>
       {/if}
     {/key}
   </section>
@@ -260,12 +342,15 @@
     align-items: center;
     gap: 3px;
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
     height: 100%;
     font-weight: 600;
     font-size: 13px;
     white-space: nowrap;
   }
   .heading svg {
+    flex: none;
     height: 12px;
     width: 12px;
     fill: none;
@@ -283,8 +368,20 @@
     font-size: 12px;
   }
   input { margin: 0; accent-color: var(--accent); }
+  .lang {
+    flex: none;
+    min-width: 24px;
+    margin-right: 4px;
+    padding: 1px 3px;
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    background: var(--paper);
+    font-size: 12px;
+  }
+  .lang:hover { background: var(--accent-wash); color: var(--accent); }
   .scope {
     display: flex;
+    flex: none;
     border: 1px solid var(--rule);
     border-radius: 5px;
     padding: 1px;
@@ -292,8 +389,14 @@
   }
   .scope button { padding: 1px 5px; font-size: 12px; border-radius: 3px; color: var(--muted); white-space: nowrap; }
   .scope button[aria-pressed="true"] { background: var(--paper-2); color: var(--ink); }
+  @container (max-width: 280px) {
+    :global(:root:lang(en)) .scope button { font-size: 11px; padding: 2px 3px; }
+    .lang { margin-right: 2px; }
+  }
   @container (max-width: 218px) {
-    :global(:root:lang(en)) .scope button { font-size: 11px; padding: 2px; }
+    .scope button { padding: 1px 3px; }
+    .lang { min-width: 20px; padding: 1px 2px; }
+    :global(:root:lang(en)) .scope button { font-size: 11px; padding: 2px 1px; }
     :global(:root:lang(en)) header { padding: 0 3px; }
     :global(:root:lang(en)) .heading { font-size: 12px; letter-spacing: 0; gap: 1px; }
   }

@@ -31,6 +31,23 @@ test("requests: one made while another runs follows it, the last of several", as
   assert.equal(log.at(-1), "d starts");
 });
 
+test("requests: one that waits ends with its own job, not at once", async () => {
+  const { log, end, job } = jobs();
+  const queue = new LastRequest();
+  void queue.run(job("a"));
+  let over = false;
+  void queue.run(job("b")).then(() => (over = true));
+  const all = queue.ended;
+  await settled();
+  assert.equal(over, false);
+  end.a();
+  await settled();
+  assert.deepEqual([log.at(-1), over], ["b starts", false]);
+  end.b();
+  await all;
+  assert.equal(over, true);
+});
+
 test("requests: after a stop the next one starts at once, and the stopped one counts no more", async () => {
   const { log, end, job } = jobs();
   const queue = new LastRequest();

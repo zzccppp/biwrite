@@ -132,6 +132,14 @@ function inPlace(block: string): string {
   return out;
 }
 
+/** The other way round. */
+function inEnglish(block: string): string {
+  const pairs = Object.entries(PAPER_ZH as Record<string, string>).sort((a, b) => b[1].length - a[1].length);
+  let out = block;
+  for (const [en, zh] of pairs) if (out.includes(zh)) out = out.split(zh).join(en);
+  return out;
+}
+
 /** Indices (in `EN_BLOCKS`) of the sample paper's paragraphs. */
 function paragraphIndices(): number[] {
   const body = PAPER.indexOf("\\begin{document}");
@@ -174,10 +182,14 @@ const state = {
   file: "",
   files: {} as Record<string, string>,
   revealedFiles: [] as string[],
-  exhibits: [] as { kind: string; file: string; title?: string; popout: boolean }[],
+  exhibits: [] as { kind: string; file: string; title?: string; other?: string; popout: boolean }[],
   exhibit: null as Exhibit | null,
   exhibitMoves: [] as string[],
-  exhibitBuilt: false,
+  /** The titles really shown, each when it was. */
+  shownExhibits: [] as string[],
+  compiledLangs: [] as string[],
+  exhibitRoom: null as number[] | null,
+  otherRequests: 0,
   fileRequests: [] as { paperOnly: boolean; hidden: string[] }[],
   sourceRequests: 0,
   direction: (ZH_FILE && !WRONG ? "zh-en" : "en-zh") as "en-zh" | "zh-en",
@@ -805,30 +817,39 @@ const handlers: Record<string, (args: Args) => unknown> = {
       { file: APPENDIX_FILE, text: textOf(APPENDIX_FILE, APPENDIX) },
     ] };
   },
-  // `?view=table|image|pages`: the page of a window that shows one.
+  // Where the Chinese has a picture of its own, that is the author's.
+  latex_other_sources: () => {
+    state.otherRequests++;
+    const toZh = state.direction === "en-zh";
+    const turned = (text: string) => toZh ? inPlace(text).replace("figures/prompt_graph", "figures/prompt_graph_zh") : inEnglish(text);
+    const own = handlers.latex_sources({}) as { folder: string; root: string; files: { file: string; text: string }[] } | null;
+    return {
+      current: LATEX ? state.file || MAIN_FILE : "",
+      text: turned(state.text),
+      project: own && { ...own, files: own.files.map(({ file, text }) => ({ file, text: turned(text) })) },
+    };
+  },
+  // `?view=table|table-zh|image|pages`: the page of a window that shows one.
   exhibit_show: (a) => {
-    const ask = a.ask as { kind: string; file: string; title?: string };
+    const ask = a.ask as { kind: string; file: string; title?: string; other?: string };
     const popout = Boolean(a.popout);
+    state.exhibitRoom = a.room as number[] | null;
     state.exhibits.push({ ...ask, popout });
-    if (ask.kind === "float" && PARAMS.has("unbuilt") && !state.exhibitBuilt) {
-      state.exhibitBuilt = true;
-      return { here: null, needsPdf: true };
-    }
+    const edited = state.direction === "zh-en" ? "zh" : "en";
+    const lang = ask.other === undefined ? edited : edited === "zh" ? "en" : "zh";
+    if (ask.kind === "float" && PARAMS.has("unbuilt") && !built[lang]) return { here: null, needsPdf: true };
+    state.shownExhibits.push(ask.title ?? ask.file);
     state.exhibit = exhibitOf(ask.kind === "file" ? (ask.file.endsWith(".pdf") ? "pages" : "image") : "table", ask.title ?? ask.file);
     return { here: popout ? null : state.exhibit, needsPdf: false };
   },
-  exhibit_get: () => (state.exhibit ??= VIEW ? exhibitOf(VIEW, "Few-shot node classification accuracy (%) on held-out classes.") : null),
+  exhibit_get: () => (state.exhibit ??= VIEW ? exhibitOf(VIEW, VIEW === "table-zh" ? "留出类别上的少样本节点分类准确率（%）。" : "Few-shot node classification accuracy (%) on held-out classes.") : null),
   exhibit_data: async () => {
-    if (state.exhibit?.parts[0].mime === "application/pdf") return (await fetch("/dev/sample.pdf")).arrayBuffer();
+    if (state.exhibit?.parts[0].mime === "application/pdf") return (await fetch(VIEW === "table-zh" ? "/dev/sample-zh.pdf" : "/dev/sample.pdf")).arrayBuffer();
     const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='420' height='260'><rect width='420' height='260' fill='#eef'/><circle cx='210' cy='130' r='90' fill='#2b4a8b'/></svg>";
     return new TextEncoder().encode(svg).buffer;
   },
   exhibit_reveal: () => {
     state.revealedFiles.push(state.exhibit?.parts[0].name ?? "");
-    return null;
-  },
-  exhibit_pin: (a) => {
-    if (state.exhibit) state.exhibit.pinned = Boolean(a.on);
     return null;
   },
   exhibit_pop: () => {
@@ -864,6 +885,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
   latex_compile: async (a): Promise<BuildView> => {
     const lang = a.lang === "zh" ? "zh" : "en";
     state.compiled.push(String(a.text));
+    state.compiledLangs.push(lang);
     const record: Built = { source: sourceNow(lang), direction: state.direction };
     await wait(1200);
     built[lang] = record;
@@ -1672,10 +1694,11 @@ const handlers: Record<string, (args: Args) => unknown> = {
 
 /** A figure or table as the backend finds it. */
 function exhibitOf(view: string, title: string): Exhibit {
-  const name = view === "table" ? title : `figures/layout.${view === "image" ? "png" : "pdf"}`;
+  const table = view.startsWith("table");
+  const name = table ? title : `figures/layout.${view === "image" ? "png" : "pdf"}`;
   const mime = view === "image" ? "image/svg+xml" : "application/pdf";
-  const boxes = view === "table" ? [{ page: 2, left: 135, top: 140, width: 340, height: 51 }] : [];
-  return { id: ++exhibitId, title, pinned: false, parts: [{ name, mime, boxes }] };
+  const boxes = !table ? [] : view === "table" ? [{ page: 2, left: 135, top: 140, width: 340, height: 51 }] : [{ page: 2, left: 165, top: 188, width: 280, height: 54 }];
+  return { id: ++exhibitId, title, parts: [{ name, mime, boxes }] };
 }
 
 /** Install the stand-in backend. Unknown commands fail like a missing Rust command. */

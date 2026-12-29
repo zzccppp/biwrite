@@ -21,22 +21,22 @@ export interface ExhibitPart {
 export interface Exhibit {
   id: number;
   title: string;
-  pinned: boolean;
   parts: ExhibitPart[];
 }
 
 export type ExhibitAsk =
   | { kind: "file"; file: string }
-  | { kind: "float"; file: string; from: number; to: number; title: string };
+  /** `other`: of the paper in the language not edited, what `file` is in it. */
+  | { kind: "float"; file: string; from: number; to: number; title: string; other?: string };
 
 /** Files shown here. Others are shown in their folder. */
 export function isPicture(path: string): boolean {
   return /\.(?:pdf|png|jpe?g|gif|webp|svg)$/i.test(path);
 }
 
-export function askFor(entry: OutlineEntry): ExhibitAsk | null {
+export function askFor(entry: OutlineEntry, other?: string): ExhibitAsk | null {
   if (entry.kind !== "figure" && entry.kind !== "table") return null;
-  return { kind: "float", file: entry.file, from: entry.from, to: entry.to, title: entry.description || entry.title };
+  return { kind: "float", file: entry.file, from: entry.from, to: entry.to, title: entry.description || entry.title, ...(other === undefined ? {} : { other }) };
 }
 
 const WINDOW_KEY = "biwrite.exhibit.window";

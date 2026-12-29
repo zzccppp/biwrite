@@ -12,6 +12,7 @@ interface Item {
   level: number;
   /** Distinguishes captions that share an environment. */
   caption?: number;
+  label?: string;
   description?: string;
 }
 
@@ -23,9 +24,14 @@ export interface OutlineEntry extends Item {
 }
 
 export interface Outline {
+  /** The sections with their figures and tables. */
+  all: OutlineEntry[];
   sections: OutlineEntry[];
   floats: OutlineEntry[];
 }
+
+/** Which of them is shown. */
+export type OutlineScope = keyof Outline;
 
 const headings = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"];
 const literal = /^(?:[vV]erbatim|VerbatimOut|BVerbatim|LVerbatim|lstlisting|minted|comment|filecontents|alltt)\*?$/;
@@ -221,13 +227,14 @@ function latexItems(text: string): Item[] {
           block.captions.push({ at: block.from, title: fallback });
         }
         for (const { at, title, description } of block.captions) {
-          items.push({ kind, from: block.from, to: arg.to, title, description, caption: at, level: 0 });
+          items.push({ kind, from: block.from, to: arg.to, title, description, caption: at, label: block.label, level: 0 });
         }
         block = null;
       }
     } else if (rank >= 0) {
       const title = texTitle(value);
-      if (title) items.push({ kind: "heading", title, from, to: arg.to, level: rank + 1 });
+      const label = /^\s*\\label\{([^}]*)\}/.exec(text.slice(arg.to, arg.to + 200))?.[1].trim();
+      if (title) items.push({ kind: "heading", title, from, to: arg.to, level: rank + 1, label });
     } else if (name === "input" || name === "include" || name === "subfile") {
       if (value) items.push({ kind: "include", title: value, from, to: arg.to, level: 0 });
     } else if (name === "captionof" && !block && !sub && (value === "figure" || value === "table")) {
@@ -344,9 +351,11 @@ export function buildOutline(
     visit(current, undefined, true);
   }
 
+  const all: OutlineEntry[] = [];
   const sections: OutlineEntry[] = [];
   const floats: OutlineEntry[] = [];
-  const stack: { rank: number; entry: OutlineEntry }[] = [];
+  // `both`: the same heading in `all`.
+  const stack: { rank: number; entry: OutlineEntry; both: OutlineEntry }[] = [];
   let group: OutlineEntry | undefined;
   for (const entry of order) {
     if (entry.kind === "heading" || entry.kind === "include") {
@@ -355,19 +364,22 @@ export function buildOutline(
         while (stack.length && stack[stack.length - 1].rank >= rank) stack.pop();
       }
       entry.level = stack.length + 1;
+      const both = { ...entry, children: [] };
+      (stack.at(-1)?.both.children ?? all).push(both);
       (stack.at(-1)?.entry.children ?? sections).push(entry);
-      if (entry.kind === "heading") stack.push({ rank, entry });
+      if (entry.kind === "heading") stack.push({ rank, entry, both });
     } else {
       const top = stack[0]?.entry;
       if (top && top.id !== group?.id) {
         group = { ...top, children: [] };
         floats.push(group);
       }
+      (stack.at(-1)?.both.children ?? all).push({ ...entry, level: stack.length + 1 });
       entry.level = group ? 2 : 1;
       (group?.children ?? floats).push(entry);
     }
   }
-  return { sections, floats, includes: includeKey(live) };
+  return { all, sections, floats, includes: includeKey(live) };
 }
 
 /** Locate the same command across edits, even if duplicate titles changed order. */
@@ -386,19 +398,36 @@ export function findEntry(entries: OutlineEntry[], match: string | ((item: Outli
   return undefined;
 }
 
+/** The entries of one kind in reading order. */
+function ofKind(entries: OutlineEntry[], kind: OutlineEntry["kind"]): OutlineEntry[] {
+  return entries.flatMap(entry => [...(entry.kind === kind ? [entry] : []), ...ofKind(entry.children, kind)]);
+}
+
+/** What stands for `entry` of the outline `from` in `to`, the outline of the
+ * same paper in the other language: the one with its label, else the one at
+ * its place, when both have as many. */
+export function twinEntry(from: OutlineEntry[], to: OutlineEntry[], entry: OutlineEntry): OutlineEntry | undefined {
+  const mine = ofKind(from, entry.kind);
+  const theirs = ofKind(to, entry.kind);
+  const labelled = entry.label ? theirs.filter(other => other.label === entry.label) : [];
+  if (labelled.length === 1) return labelled[0];
+  const at = mine.findIndex(other => other.id === entry.id);
+  return mine.length === theirs.length ? theirs[at] : undefined;
+}
+
 /** A cursor selects only entries in its own file. Shared float ranges use caption order. */
-export function activeEntry(entries: OutlineEntry[], file: string, cursor: number, floats: boolean): string | null {
+export function activeEntry(entries: OutlineEntry[], file: string, cursor: number, scope: OutlineScope): OutlineEntry | null {
   let active: OutlineEntry | undefined;
   function scan(nodes: OutlineEntry[]): void {
     for (const item of nodes) {
       if (item.file === file && item.from <= cursor) {
-        if (!floats && item.kind === "heading") active = item;
-        if (floats && (item.kind === "figure" || item.kind === "table") && cursor < item.to &&
+        if (scope !== "floats" && item.kind === "heading") active = item;
+        if (scope !== "sections" && (item.kind === "figure" || item.kind === "table") && cursor < item.to &&
           (active?.from !== item.from || (item.caption ?? item.from) <= cursor)) active = item;
       }
       if (item.children.length) scan(item.children);
     }
   }
   scan(entries);
-  return active?.id ?? null;
+  return active ?? null;
 }

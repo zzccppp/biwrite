@@ -31,16 +31,6 @@
     return () => void heard.then((stop) => stop());
   });
 
-  async function pin(on: boolean): Promise<void> {
-    if (!exhibit) return;
-    try {
-      await exhibitIpc.pin(on);
-      exhibit = { ...exhibit, pinned: on };
-    } catch (err) {
-      fail(err);
-    }
-  }
-
   function dock(): void {
     setOpensWindow(false);
     exhibitIpc.dock().catch(fail);
@@ -63,7 +53,7 @@
 <main>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if exhibit}
-    <ExhibitFrame bind:this={frame} {exhibit} own onmove={dock} onpin={(on) => void pin(on)} onerror={fail} />
+    <ExhibitFrame bind:this={frame} {exhibit} own onmove={dock} onerror={fail} />
   {/if}
 </main>
 

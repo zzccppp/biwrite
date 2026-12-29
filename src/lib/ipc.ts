@@ -40,6 +40,7 @@ import type {
   PdfLang,
   ProjectCopy,
   ProjectFiles,
+  OtherSources,
   ProjectSources,
   ProjectTranslateView,
   ProjectView,
@@ -273,6 +274,8 @@ export const latexIpc = {
   project: () => invoke<ProjectView | null>("latex_project"),
   files: (paperOnly: boolean, hidden: string[]) => invoke<ProjectFiles | null>("latex_files", { paperOnly, hidden }),
   sources: () => invoke<ProjectSources | null>("latex_sources"),
+  /** Asks for no translation. */
+  otherSources: () => invoke<OtherSources>("latex_other_sources"),
   revealFile: (file: string) => invoke<void>("latex_reveal_file", { file }),
   /** Open another .tex file of the project (relative to its folder). */
   open: (file: string) => invoke<SessionView | null>("latex_open", { file }),
@@ -325,15 +328,15 @@ export const latexIpc = {
 
 /** A figure or table shown on its own (see exhibit.ts). */
 export const exhibitIpc = {
-  /** In a window of its own (`popout`), else `here`, in the window that asks. */
-  show: (ask: ExhibitAsk, popout: boolean, text: string, document: number) =>
-    invoke<{ here: Exhibit | null; needsPdf: boolean }>("exhibit_show", { ask, popout, text, document }),
+  /** In a window of its own (`popout`) over `room` (left, top, width and
+   * height in this window), else `here`, in the window that asks. */
+  show: (ask: ExhibitAsk, popout: boolean, text: string, document: number, room: number[] | null) =>
+    invoke<{ here: Exhibit | null; needsPdf: boolean }>("exhibit_show", { ask, popout, text, document, room }),
   /** What this window shows. */
   get: () => invoke<Exhibit | null>("exhibit_get"),
   data: (id: number, part: number) => invoke<ArrayBuffer>("exhibit_data", { id, part }),
   reveal: (id: number, part: number) => invoke<void>("exhibit_reveal", { id, part }),
-  pin: (on: boolean) => invoke<void>("exhibit_pin", { on }),
-  pop: () => invoke<void>("exhibit_pop"),
+  pop: (room: number[] | null) => invoke<void>("exhibit_pop", { room }),
   dock: () => invoke<void>("exhibit_dock"),
   closeWindow: () => invoke<void>("exhibit_close"),
   onChanged: (changed: () => void) => getCurrentWebviewWindow().listen("exhibit-changed", changed),

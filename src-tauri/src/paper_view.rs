@@ -15,7 +15,7 @@ use biwrite_latex as latex;
 use serde::Serialize;
 
 use crate::error::{CommandError, CommandResult};
-use crate::latex_commands::{Project, canonical, project, relative};
+use crate::latex_commands::{self, Project, canonical, project, relative};
 use crate::state::{Doc, Document};
 
 /// Most bytes of the files read for the view.
@@ -162,11 +162,13 @@ impl SourceReader {
         )
     }
 
+    /// `path` and what it includes, in order. `text_of` gives another file
+    /// than the open one as it is to be listed.
     fn collect(
         &mut self,
         path: &Path,
-        open: &Path,
-        editor: &str,
+        (open, editor): (&Path, &str),
+        text_of: &dyn Fn(&Path, String) -> String,
         depth: usize,
         files: &mut Vec<SourceFile>,
     ) {
@@ -176,7 +178,7 @@ impl SourceReader {
         let text = if path == open {
             editor.to_owned()
         } else if let Some(text) = self.read(path) {
-            text
+            text_of(path, text)
         } else {
             return;
         };
@@ -188,7 +190,7 @@ impl SourceReader {
         files.push(SourceFile { file, text });
         for (_, _, name) in children {
             if let Some(child) = self.find(&name) {
-                self.collect(&child, open, editor, depth - 1, files);
+                self.collect(&child, (open, editor), text_of, depth - 1, files);
             }
         }
     }
@@ -197,25 +199,72 @@ impl SourceReader {
 #[derive(Serialize)]
 pub struct SourceFile {
     pub file: String,
-    text: String,
+    pub(crate) text: String,
 }
 
 #[derive(Serialize)]
 pub struct ProjectSources {
-    folder: String,
-    root: String,
+    pub folder: String,
+    pub root: String,
     pub files: Vec<SourceFile>,
 }
 
 pub(crate) fn sources(p: &Project, editor: &str) -> ProjectSources {
+    sources_as(p, editor, &|_, text| text)
+}
+
+fn sources_as(
+    p: &Project,
+    editor: &str,
+    text_of: &dyn Fn(&Path, String) -> String,
+) -> ProjectSources {
     let mut files = Vec::new();
     let mut reader = SourceReader::new(p.dir.clone(), &p.root);
-    reader.collect(&p.root, &p.path, editor, DEPTH, &mut files);
+    reader.collect(&p.root, (&p.path, editor), text_of, DEPTH, &mut files);
     ProjectSources {
         folder: p.dir.display().to_string(),
         root: relative(&p.root, &p.dir).unwrap_or_default(),
         files,
     }
+}
+
+/// The document and its project in the language not edited, for the outline
+/// in that language.
+#[derive(Serialize)]
+pub struct OtherSources {
+    /// The open document's file in it (relative to the project folder).
+    pub current: String,
+    /// Its text.
+    pub text: String,
+    /// `None` outside a LaTeX project.
+    pub project: Option<ProjectSources>,
+}
+
+/// As the PDF of that language would be built now. Asks for no translation.
+pub(crate) fn other_sources(state: &Document) -> OtherSources {
+    let paper = latex_commands::other_paper(state);
+    let project = paper.project.as_ref().map(|p| {
+        sources_as(p, &paper.text, &|path, text| match paper.toward {
+            Some(toward) => latex_commands::part_in(state, path, text, toward),
+            None => text,
+        })
+    });
+    OtherSources {
+        current: paper
+            .project
+            .as_ref()
+            .and_then(|p| relative(&p.path, &p.dir))
+            .unwrap_or_default(),
+        text: paper.text,
+        project,
+    }
+}
+
+#[tauri::command]
+pub async fn latex_other_sources(state: Doc) -> CommandResult<OtherSources> {
+    tokio::task::spawn_blocking(move || other_sources(&state))
+        .await
+        .map_err(|e| CommandError::Task(e.to_string()))
 }
 
 #[tauri::command]
@@ -247,10 +296,7 @@ impl Walk<'_> {
                     .into_iter()
                     .filter_map(|(i, j)| {
                         let unit = theirs.get(j)?;
-                        Some((
-                            list.get(i)?.segment,
-                            other[unit.content.clone()].to_owned(),
-                        ))
+                        Some((list.get(i)?.segment, other[unit.content.clone()].to_owned()))
                     })
                     .collect();
                 return list
@@ -475,7 +521,7 @@ mod tests {
         let mut reader = SourceReader::new(dir, &root);
         let mut files = Vec::new();
         let live = r"\subfile{0}\input{0}";
-        reader.collect(&root, &open, live, DEPTH, &mut files);
+        reader.collect(&root, (&open, live), &|_, text| text, DEPTH, &mut files);
         assert_eq!(files.len(), DEPTH + 1);
         assert_eq!(files[0].file, "main.tex");
         assert_eq!(files[1].text, live);

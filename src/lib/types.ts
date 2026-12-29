@@ -759,6 +759,14 @@ export interface ProjectSources {
   files: { file: string; text: string }[];
 }
 
+/** The document in the language not edited, and its project (`null` outside
+ * one), for the outline in that language. */
+export interface OtherSources {
+  current: string;
+  text: string;
+  project: ProjectSources | null;
+}
+
 export interface ProjectView {
   folder: string;
   /** Root file, relative to the project folder. */

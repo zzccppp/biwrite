@@ -143,6 +143,11 @@ export class LatexStore {
     });
   }
 
+  /** Ends with the build of `lang` that runs, and the one waiting for it. */
+  ended(lang: PdfLang): Promise<void> {
+    return this.#requests[lang].ended;
+  }
+
   cancel(lang: PdfLang): void {
     if (!this.building[lang]) return;
     this.#requests[lang].stop();
