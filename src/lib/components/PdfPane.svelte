@@ -6,6 +6,7 @@
   import type { LatexStore } from "../latex.svelte";
   import { formatDuration } from "../logFormat";
   import { caretOffset, openPdf, pdfjs } from "../pdf";
+  import { pagesOutsideRenderWindow } from "../pdfRenderWindow";
   import {
     IDENTITY_PREVIEW,
     PDF_ZOOM_KEY,
@@ -115,7 +116,7 @@
 
   type Size = { width: number; height: number };
   /** A rendered page, its canvas and text layer at a zoom. */
-  type Drawn = { zoom: number; canvas: HTMLCanvasElement; text: HTMLElement };
+  type Drawn = { zoom: number; canvas: HTMLCanvasElement | null; text: HTMLElement };
   /**
    * The PDF of one language, kept open while the other is on show, with
    * the pages last in view and the scroll position. Switching back shows
@@ -173,6 +174,8 @@
   const langs: PdfLang[] = ["en", "zh"];
   const pageEls = new Map<number, HTMLElement>();
   const rendered = new Map<number, { serial: number; zoom: number; done: boolean; task: RenderTask | null; text: TextLayer | null }>();
+  // A fallback canvas can remain mounted after its replacement is cancelled.
+  const mountedCanvases = new Map<number, HTMLCanvasElement>();
   let observer: IntersectionObserver | null = null;
   const visible = new Set<number>();
 
@@ -254,6 +257,30 @@
     }
   }
 
+  function releaseCanvas(canvas: HTMLCanvasElement): void {
+    canvas.remove();
+    canvas.width = canvas.height = 0;
+  }
+
+  function trimRenderWindow(): void {
+    const own = Object.values(opened).find((o) => o.doc === doc);
+    for (const n of pagesOutsideRenderWindow(rendered, visible)) {
+      const entry = rendered.get(n);
+      rendered.delete(n);
+      if (entry && !entry.done) {
+        entry.task?.cancel();
+        entry.text?.cancel();
+      }
+    }
+    for (const [n, canvas] of mountedCanvases) {
+      if (visible.has(n) || rendered.has(n)) continue;
+      mountedCanvases.delete(n);
+      releaseCanvas(canvas);
+      const drawn = own?.pages.get(n);
+      if (drawn && drawn.canvas === canvas) drawn.canvas = null;
+    }
+  }
+
   function clearPreviewStyle(): void {
     if (pagesEl) {
       pagesEl.style.transform = "";
@@ -281,6 +308,7 @@
     renderFrame = requestAnimationFrame(() => {
       renderFrame = 0;
       if (isZooming()) return;
+      trimRenderWindow();
       visible.forEach((n) => void renderPage(n));
     });
   }
@@ -549,9 +577,16 @@
     }
     rendered.clear();
     if (clear) {
+      mountedCanvases.clear();
       for (const el of pageEls.values()) {
         el.querySelector("canvas")?.remove();
         el.querySelector(".textLayer")?.remove();
+      }
+    } else {
+      for (const [n, canvas] of mountedCanvases) {
+        if (visible.has(n)) continue;
+        mountedCanvases.delete(n);
+        releaseCanvas(canvas);
       }
     }
     docSerial++;
@@ -580,22 +615,24 @@
     rendered.set(n, entry);
     const own = Object.values(opened).find((o) => o.doc === d);
     const drawn = own?.pages.get(n);
-    if (drawn && drawn.zoom === z) {
+    if (drawn?.canvas && drawn.zoom === z) {
       // Drawn before the other language was shown, so put back as it was.
       el.querySelector("canvas")?.remove();
       el.querySelector(".textLayer")?.remove();
       el.prepend(drawn.canvas);
+      mountedCanvases.set(n, drawn.canvas);
       drawn.canvas.after(drawn.text);
       entry.done = true;
       return;
     }
-    const lib = await pdfjs();
+    let canvas: HTMLCanvasElement | undefined;
     try {
+      const lib = await pdfjs();
       const page = await d.getPage(n);
       if (rendered.get(n) !== entry) return;
       const viewport = page.getViewport({ scale: z });
       const ratio = window.devicePixelRatio || 1;
-      const canvas = document.createElement("canvas");
+      canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width * ratio);
       canvas.height = Math.floor(viewport.height * ratio);
       entry.task = page.render({
@@ -605,21 +642,27 @@
       });
       await entry.task.promise;
       if (rendered.get(n) !== entry) return;
-      const text = document.createElement("div");
-      text.className = "textLayer";
-      entry.text = new lib.TextLayer({ textContentSource: page.streamTextContent(), container: text, viewport });
-      await entry.text.render();
-      if (rendered.get(n) !== entry) return;
-      el.querySelector("canvas")?.remove();
-      el.querySelector(".textLayer")?.remove();
-      el.prepend(canvas);
-      canvas.after(text);
-      entry.done = true;
-      own?.pages.set(n, { zoom: z, canvas, text });
-    } catch (err) {
-      if (!(err instanceof lib.RenderingCancelledException) && rendered.get(n) === entry) {
-        rendered.delete(n);
+      const text = drawn?.zoom === z ? drawn.text : document.createElement("div");
+      if (text !== drawn?.text) {
+        text.className = "textLayer";
+        entry.text = new lib.TextLayer({ textContentSource: page.streamTextContent(), container: text, viewport });
+        await entry.text.render();
+        if (rendered.get(n) !== entry) return;
       }
+      const priorCanvas = el.querySelector("canvas");
+      if (priorCanvas) releaseCanvas(priorCanvas);
+      const priorText = el.querySelector(".textLayer");
+      if (priorText !== text) priorText?.remove();
+      el.prepend(canvas);
+      mountedCanvases.set(n, canvas);
+      if (text.parentNode !== el) canvas.after(text);
+      entry.done = true;
+      entry.task = entry.text = null;
+      own?.pages.set(n, { zoom: z, canvas, text });
+    } catch {
+      if (rendered.get(n) === entry) rendered.delete(n);
+    } finally {
+      if (canvas && canvas.parentNode !== el) releaseCanvas(canvas);
     }
   }
 
@@ -696,6 +739,7 @@
       (entries) => {
         for (const e of entries) {
           const n = Number((e.target as HTMLElement).dataset.page);
+          if (pageEls.get(n) !== e.target) continue;
           if (e.isIntersecting) {
             visible.add(n);
             if (!isZooming()) void renderPage(n);
@@ -703,6 +747,7 @@
             visible.delete(n);
           }
         }
+        if (!isZooming()) trimRenderWindow();
       },
       { root: host, rootMargin: "600px 0px" },
     );
@@ -785,6 +830,7 @@
         r.task?.cancel();
         r.text?.cancel();
       }
+      rendered.clear();
       const open = Object.values(opened).map((o) => o.doc);
       for (const d of open) void d.loadingTask.destroy();
       if (doc && !open.includes(doc)) void doc.loadingTask.destroy();

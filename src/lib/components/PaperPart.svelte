@@ -53,9 +53,9 @@
     letter-spacing: 0.04em;
   }
   .block {
+    contain: layout;
     padding: 6px 28px 8px 12px;
     cursor: pointer;
-    transition: background-color 160ms var(--ease);
   }
   .block:hover {
     background: var(--accent-wash);

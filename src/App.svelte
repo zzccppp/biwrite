@@ -862,6 +862,7 @@
     pendingMode = null;
     const same = keep && editor.text() === view.text;
     if (!same) {
+      sync.reset();
       const before = editor.text();
       editor.setDocument(view.text, view.snapshot.mode, view.snapshot.direction);
       assist.newDocument(docPlaceOf(view), view.text, before);
@@ -2941,6 +2942,7 @@
       scroller.removeEventListener("scroll", onEditorScroll);
       resized.disconnect();
       editor?.destroy();
+      sync.reset();
       editor = null;
     };
   });

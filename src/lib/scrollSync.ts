@@ -24,6 +24,12 @@ const shown = (el: HTMLElement) => el.clientHeight > 0;
 /** Space kept around the active block when revealing it. */
 const REVEAL_MARGIN = 24;
 
+type ScrollPosition = { element: HTMLElement; top: number };
+
+export function isScrollEcho(pending: ScrollPosition | undefined, element: HTMLElement | null | undefined): boolean {
+  return !!element && pending?.element === element && pending.top === element.scrollTop;
+}
+
 export class ScrollSync {
   driver: Side = "left";
   /** Keep the active block visible (typing); a user scroll turns it off. */
@@ -31,7 +37,7 @@ export class ScrollSync {
   private deps: ScrollSyncDeps;
   private frame = 0;
   /** Scroll events caused by our own writes, per pane. */
-  private echo: Record<Side, number> = { left: 0, right: 0 };
+  private echo: Partial<Record<Side, ScrollPosition>> = {};
 
   constructor(deps: ScrollSyncDeps) {
     this.deps = deps;
@@ -39,11 +45,19 @@ export class ScrollSync {
 
   /** Called from scroll events of either pane. */
   onScroll(side: Side): void {
-    if (this.echo[side] > 0) {
-      this.echo[side]--;
-      return;
-    }
-    if (side === this.driver) this.schedule();
+    const pending = this.echo[side];
+    delete this.echo[side];
+    if (side !== this.driver) return;
+    const el = side === "left" ? this.deps.editor()?.scrollDOM : this.deps.right();
+    if (!isScrollEcho(pending, el)) this.schedule();
+  }
+
+  reset(): void {
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.echo = {};
+    this.following = false;
+    this.driver = "left";
   }
 
   /** The cursor moved or the user typed: show the active block again. */
@@ -89,8 +103,9 @@ export class ScrollSync {
     const top = view.lineBlockAt(from).top;
     const bottom = view.lineBlockAt(to).bottom;
     const frac = clamp01((y - top) / (bottom - top));
-    const box = this.blockBox(right, el);
-    this.write(right, "right", this.reveal(view, right, box.top + frac * box.height - this.lead(right)));
+    const origin = right.getBoundingClientRect().top - right.scrollTop;
+    const box = this.blockBox(origin, el);
+    this.write(right, "right", this.reveal(view, right, origin, box.top + frac * box.height - this.lead(right)));
   }
 
   /**
@@ -98,9 +113,10 @@ export class ScrollSync {
    * user is typing and the block's segment is visible in the editor. A block
    * taller than the pane is kept covering it.
    */
-  private reveal(view: EditorView, right: HTMLElement, target: number): number {
+  private reveal(view: EditorView, right: HTMLElement, origin: number, target: number): number {
+    if (!this.following) return target;
     const id = this.deps.active();
-    if (!this.following || id === null) return target;
+    if (id === null) return target;
     const range = this.deps.index.range(id);
     const el = this.deps.block(id);
     if (!range || !el) return target;
@@ -108,7 +124,7 @@ export class ScrollSync {
     const bottom = top + view.scrollDOM.clientHeight;
     if (view.lineBlockAt(range.to).bottom <= top || view.lineBlockAt(range.from).top >= bottom) return target;
 
-    const box = this.blockBox(right, el);
+    const box = this.blockBox(origin, el);
     const margin = Math.min(REVEAL_MARGIN, right.clientHeight / 8);
     const showTop = box.top - margin; // highest scrollTop showing the block's top
     const showBottom = box.top + box.height + margin - right.clientHeight; // lowest showing its bottom
@@ -118,9 +134,9 @@ export class ScrollSync {
   }
 
   /** Block position in the right pane's scroll coordinates. */
-  private blockBox(right: HTMLElement, el: HTMLElement): { top: number; height: number } {
+  private blockBox(origin: number, el: HTMLElement): { top: number; height: number } {
     const r = el.getBoundingClientRect();
-    return { top: r.top - right.getBoundingClientRect().top + right.scrollTop, height: r.height };
+    return { top: r.top - origin, height: r.height };
   }
 
   private rightToLeft(): void {
@@ -128,20 +144,21 @@ export class ScrollSync {
     const right = this.deps.right();
     if (!view || !right || this.deps.index.size === 0 || !shown(right)) return;
     const y = right.scrollTop + this.lead(right);
+    const origin = right.getBoundingClientRect().top - right.scrollTop;
     // Binary search for the first block whose bottom is below the reading line.
     let lo = 0;
     let hi = this.deps.index.size - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       const el = this.deps.block(this.deps.index.idAt(mid));
-      const box = el ? this.blockBox(right, el) : null;
+      const box = el ? this.blockBox(origin, el) : null;
       if (box && box.top + box.height <= y) lo = mid + 1;
       else hi = mid;
     }
     const i = lo;
     const el = this.deps.block(this.deps.index.idAt(i));
     if (!el) return;
-    const box = this.blockBox(right, el);
+    const box = this.blockBox(origin, el);
     const frac = clamp01((y - box.top) / box.height);
     const { from, to } = this.deps.index.rangeAt(i);
     const top = view.lineBlockAt(from).top;
@@ -161,10 +178,11 @@ export class ScrollSync {
 
   private write(el: HTMLElement, side: Side, top: number): void {
     const target = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight));
-    if (Math.abs(el.scrollTop - target) < 1) return;
-    this.echo[side]++;
+    const before = el.scrollTop;
+    if (Math.abs(before - target) < 1) return;
     el.scrollTop = target;
-    // If the browser coalesces or drops the event, don't swallow a real one later.
-    setTimeout(() => (this.echo[side] = 0), 80);
+    // Record the actual position, including rounding and clamping by the browser.
+    const actual = el.scrollTop;
+    if (actual !== before) this.echo[side] = { element: el, top: actual };
   }
 }

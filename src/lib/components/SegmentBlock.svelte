@@ -196,12 +196,13 @@
 <style>
   .block {
     position: relative;
+    contain: layout;
     padding: 10px 28px 12px 54px;
     margin: 0 0 10px;
     border-left: 2px solid transparent;
-    transition:
-      background-color 160ms var(--ease),
-      border-color 200ms var(--ease);
+    /* The background changes at once: blocks scrolled under the pointer
+       would each fade in and out, and be painted for every frame of it. */
+    transition: border-color 200ms var(--ease);
     cursor: pointer;
   }
   .block:hover {
@@ -217,7 +218,6 @@
     font-size: 13px;
     cursor: pointer;
     opacity: 0;
-    transition: opacity 120ms var(--ease);
   }
   .block:hover .edit-tr,
   .block.active .edit-tr {

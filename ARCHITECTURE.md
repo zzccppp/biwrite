@@ -385,6 +385,12 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
   `App`, or in the document's window by the same `ExhibitFrame`. A viewer
   belongs to the window that opened it and closes with it.
 
+* The PDF pane keeps the canvases of the pages in view and of the two
+  nearest finished ones, and the text layers of all pages read so far, so
+  that search and selection still work there. `dev/scrollbench.mjs`
+  measures scrolling in every pane on a synthetic paper, and with
+  `--verify` checks that nothing is lost by it.
+
 * `Session` (Svelte runes) holds the layout (render order and kinds) and a
   `SvelteMap` of states keyed by ID. Blocks are keyed by ID, so surviving
   segments never re-render or move.
