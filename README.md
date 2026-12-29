@@ -56,7 +56,7 @@ BiWrite 是一个中英双语的论文写作桌面编辑器。左侧编写正文
 | [你自己的中文版](#已有的中文版) | `paper.tex` 与 `paper_zh.tex`，或 `sections_en/` 与 `sections_zh/`，逐段配对。你的中文直接作为译文，不产生请求，保存时把每个改动过的段落原位写入另一个文件。 |
 | [写作助手](#写作助手) | 润色（写上要求就按要求修改）、提问、仿写新段落、生成图表（LaTeX 代码、PDF 图或可编辑的 PPT 图，可以临摹一张图或仿照它的风格）、语法修复，或改写某段译文让原文随之修改。任务在后台运行，由你决定是否采纳，LaTeX 论文中采纳会先由模型调整、编译检查再写入。 |
 | [我的素材](#我的素材) | 与 research-builder 的 `materials/` 相同的文件夹。你的论文给出仿写的文风，你的图和论文可以作为参照样例，你的图标用在 PPT 图里。 |
-| [模板](#模板) | 内置 VLDB（PVLDB 2027）、ICLR 2027 和 IEEE TII。可以把项目文件夹或 `.zip` 导入为模板，把项目导出为模板，打开任意 LaTeX 文件夹。 |
+| [模板](#模板) | 内置 ICLR 2027、ICML 2027、VLDB（PVLDB 2027）、VLDBJ、IEEE TKDE 和 IEEE TII。可以把会议或期刊的官方模板包（`.zip`、`.rar`、`.7z`、`.tar.gz`）或项目文件夹导入为模板，见[导入示例](docs/import-template.md#中文)。也可以把项目导出为模板，打开任意 LaTeX 文件夹。 |
 | [模型接口](#配置模型接口) | OpenAI 兼容的 Chat Completions（OpenAI、DeepSeek、通义千问、Kimi、OpenRouter、Ollama 等本地服务）、OpenAI Responses 接口和 Anthropic Messages 接口，附带分组的预设，也可以配置第三方服务，或者[从 ccauth 一键导入](#从-ccauth-导入)。翻译和写作助手可以用不同的接口。 |
 | [号池](#号池与第三方接口) | 每个接口可以挂多个命名的密钥，按每个密钥的并发上限均匀使用，限流时换号，可以原位换上新密钥，可以导入和导出到文件。 |
 | [请求日志](#请求日志) | 记录每次请求发出的模型、推理强度和服务等级，以及服务端声明的实际值，还有耗时、token 和所用密钥。 |
@@ -147,7 +147,18 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 
 ### 模板
 
-**新建**列出内置模板（官方 PVLDB 和 ICLR 2027 文件、附简短骨架的 IEEE TII 类文件）和你自己的模板。「用此模板新建…」把模板复制到你命名的文件夹并打开。「导入文件夹…」和「导入 .zip…」添加自己的模板，「导出当前项目…」把当前项目连同模板描述打包成 zip。
+**新建**列出内置模板和你自己的模板。「用此模板新建…」把模板复制到你命名的文件夹并打开。
+
+| 内置模板 | 文件来源 |
+| --- | --- |
+| ICLR 2027 | [ICLR 官方仓库](https://github.com/ICLR/Master-Template) |
+| ICML 2027 | [ICML 作者说明](https://icml.cc/Conferences/2027/AuthorInstructions)，2026-12-02 的第 2 版 |
+| VLDB（PVLDB 第 20 卷，2027 年） | [PVLDB 官方仓库](https://github.com/vldbproceedings/VLDB-Template) |
+| VLDBJ | Springer 为 The VLDB Journal 提供的 LaTeX 模板，`svjour3` 3.2 版，双栏 |
+| IEEE TKDE | [IEEE Template Selector](https://template-selector.ieee.org) 为 TKDE 列出的模板，加上 `IEEEtran` 1.8b 版 |
+| IEEE TII | IEEE TII 的类文件，附简短骨架 |
+
+「导入压缩包…」和「导入文件夹…」添加自己的模板。选好文件后可以修改模板名称，包里有多篇示例论文时选择其中一篇作主文件。[导入示例](docs/import-template.md#中文)以 AAAI 2027 官方模板为例说明每一步，并列出常用模板包应选的主文件。「导出当前项目…」把当前项目连同模板描述打包成 zip。
 
 ## 已有的中文版
 
@@ -317,7 +328,7 @@ the toolbar opens it on GitHub.
 | [Your own Chinese version](#an-existing-chinese-version) | `paper.tex` with `paper_zh.tex`, or `sections_en/` with `sections_zh/`, pair up paragraph by paragraph. Your Chinese becomes the translation with no requests, and saving writes each edited paragraph into the other file in place. |
 | [Writing assistant](#writing-assistant) | Polish (as you ask, when you write a request), ask, write new paragraphs in the manner of a reference, write figures or tables (LaTeX code, a PDF picture or an editable PowerPoint diagram, traced from an image or in the style of one), fix LaTeX errors, or rewrite a paragraph's translation and let the paragraph follow. Jobs run in the background, you decide what is applied, and in a LaTeX paper *Accept* has the model fit the result and compiles before it applies. |
 | [My materials](#my-materials) | The folders of research-builder's `materials/`. Your papers give the voice to write in, your figures and papers serve as references, and your icons go into PowerPoint figures. |
-| [Templates](#templates) | VLDB (PVLDB 2027), ICLR 2027 and IEEE TII built in. Import a project folder or a `.zip` as a template, export a project as one, open any LaTeX folder. |
+| [Templates](#templates) | ICLR 2027, ICML 2027, VLDB (PVLDB 2027), VLDBJ, IEEE TKDE and IEEE TII built in. Import the official package of a venue (`.zip`, `.rar`, `.7z`, `.tar.gz`) or a project folder as a template, as in this [example](docs/import-template.md#english). Export a project as a template, open any LaTeX folder. |
 | [Model providers](#set-up-a-model-provider) | OpenAI-compatible Chat Completions (OpenAI, DeepSeek, Qwen, Kimi, OpenRouter, local servers such as Ollama), the OpenAI Responses API and the Anthropic Messages API, with grouped presets, third-party services included, or [imported from ccauth](#import-from-ccauth) in one go. Translation and the assistant can use different providers. |
 | [Key pools](#key-pools-and-third-party-apis) | Many named keys per provider, used evenly with a per-key limit, failover on rate limits, a new key in place of an old one, import and export to a file. |
 | [Request log](#request-log) | Every model request with the model, reasoning effort and service tier that were sent and the ones the server declared, timings, tokens and the key used. |
@@ -538,11 +549,24 @@ double click on a divider restores the default.
 
 ### Templates
 
-**New** lists the built-in templates (official PVLDB and ICLR
-2027 files, the IEEE TII class with a short skeleton) and your own. *New
-paper…* copies one into a folder you name and opens it. *Import folder…* and
-*Import .zip…* add your own templates, *Export this project…* zips the open
-project with a manifest.
+**New** lists the built-in templates and your own. *New paper…* copies one
+into a folder you name and opens it.
+
+| Built-in template | Where its files come from |
+| --- | --- |
+| ICLR 2027 | [ICLR's repository](https://github.com/ICLR/Master-Template) |
+| ICML 2027 | [ICML's author instructions](https://icml.cc/Conferences/2027/AuthorInstructions), version 2 of 2026-12-02 |
+| VLDB (PVLDB volume 20, 2027) | [PVLDB's repository](https://github.com/vldbproceedings/VLDB-Template) |
+| VLDBJ | Springer's LaTeX template for The VLDB Journal, `svjour3` 3.2 in two columns |
+| IEEE TKDE | The template the [IEEE Template Selector](https://template-selector.ieee.org) lists for TKDE, with `IEEEtran` 1.8b |
+| IEEE TII | The class of IEEE TII, with a short skeleton |
+
+*Import archive…* and *Import folder…* add your own. After you pick one, you
+can change its name and, when the package has several sample papers, choose
+which is the main file. The [example](docs/import-template.md#english) goes
+through each step with the official AAAI 2027 template and lists the main
+files of common packages. *Export this project…* zips the open project with a
+manifest.
 
 ## An existing Chinese version
 

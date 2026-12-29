@@ -6,6 +6,7 @@
 //! larger project, and the template exported and imported again. Needs a
 //! TeX distribution (`cargo test -p biwrite -- --ignored workflow`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -107,6 +108,16 @@ impl Translator for Toy {
         })
     }
 }
+
+/// Every built-in template.
+const TEMPLATES: [&str; 6] = [
+    "iclr2027",
+    "icml2027",
+    "ieee-tii",
+    "ieee-tkde",
+    "pvldb",
+    "vldbj",
+];
 
 fn templates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates")
@@ -211,10 +222,16 @@ async fn new_paper(state: &Document, dir: &Path, id: &str) -> (PathBuf, PathBuf,
     let view = open_path(state, main.clone()).await.unwrap();
     assert_eq!(view.home, Direction::EnZh, "{id}: a template is English");
     assert!(view.pair.is_none());
+    // The line that ends the title (ICML has its own command for it).
+    let title = view
+        .text
+        .lines()
+        .find(|l| *l == "\\maketitle" || l.starts_with("\\printAffiliationsAndNotice"))
+        .unwrap_or_else(|| panic!("{id}: no title line to write after"));
     let text = view
         .text
-        .replacen("\\maketitle\n", &format!("\\maketitle\n\n{OURS}"), 1);
-    assert_ne!(text, view.text, "{id}: no \\maketitle line to write after");
+        .replacen(&format!("\n{title}\n"), &format!("\n{title}\n\n{OURS}"), 1);
+    assert_ne!(text, view.text, "{id}: our section is in");
     state.engine.update(text.clone());
     settle(state).await;
     assert!(
@@ -309,10 +326,58 @@ async fn both_pdfs(state: &Doc, text: &str, sentence: &str, id: &str) {
     );
 }
 
+/// The templates window imports what was picked, under the name and with the
+/// main file the author chose, and says why when it cannot.
+#[tokio::test]
+async fn workflow_a_picked_template_is_imported_as_chosen() {
+    use crate::latex_commands::{latex_drop_template, latex_import_template, latex_templates};
+    let dir = temp("import");
+    let app = tauri::test::mock_app();
+    let (state, _, _) = workflow_state(&dir);
+    app.manage(state);
+    let state = app.state::<Doc>().inner().clone();
+    let kit = dir.join("kit");
+    std::fs::create_dir_all(&kit).unwrap();
+    let paper = "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n";
+    std::fs::write(kit.join("camera.tex"), paper).unwrap();
+    std::fs::write(kit.join("submission.tex"), format!("{paper}% longer")).unwrap();
+    std::fs::write(
+        kit.join("latin1.tex"),
+        [paper.as_bytes(), b"% \xe9"].concat(),
+    )
+    .unwrap();
+    let import =
+        |main: &str| latex_import_template(state.clone(), "Venue 2027".into(), main.into());
+
+    let error = import("camera.tex").await.unwrap_err().to_string();
+    assert_eq!(error, "no template was picked");
+    let draft = biwrite_latex::Draft::from_folder(&kit).unwrap();
+    assert_eq!(draft.mains[0], "submission.tex");
+    state.latex.set_draft(Some(draft));
+    let error = import("latin1.tex").await.unwrap_err().to_string();
+    assert_eq!(error, "template:notUtf8:latin1.tex is not UTF-8 text");
+    // Still picked, for another main file.
+    let t = import("camera.tex").await.unwrap();
+    assert_eq!(
+        (t.id.as_str(), t.manifest.main.as_str()),
+        ("venue-2027", "camera.tex")
+    );
+    let all = latex_templates(state.clone()).await.unwrap();
+    assert!(all.iter().any(|x| x.id == t.id && !x.builtin));
+    assert!(import("camera.tex").await.is_err(), "imported once");
+
+    state
+        .latex
+        .set_draft(Some(biwrite_latex::Draft::from_folder(&kit).unwrap()));
+    latex_drop_template(state.clone()).await.unwrap();
+    assert!(import("camera.tex").await.is_err(), "dropped");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs a TeX distribution"]
 async fn workflow_every_template_writes_and_builds_both_pdfs() {
-    for id in ["pvldb", "ieee-tii"] {
+    for id in TEMPLATES.into_iter().filter(|id| *id != "iclr2027") {
         let dir = temp(id);
         let app = tauri::test::mock_app();
         let (state, _, _) = workflow_state(&dir);
@@ -634,7 +699,7 @@ async fn workflow_a_paper_from_the_iclr_template_through_every_step() {
     let files = templates::export_zip(&project, &main, &zip).unwrap();
     assert!(files >= 3);
     let user = dir.join("user-templates");
-    let imported = templates::import_zip(&zip, &user).unwrap();
+    let imported = templates::import_archive(&zip, &user).unwrap();
     let (tdir, _) = templates::find(&templates_dir(), &user, &imported.id).unwrap();
     let again = templates::instantiate(&tdir, &dir.join("second-paper")).unwrap();
     assert!(read(&again).contains("Our study"));
@@ -799,6 +864,28 @@ const FIGURES: &str = r"\begin{figure}[t]
   \label{fig:sub}
 \end{figure}";
 
+/// [`FIGURES`] as the assistant is told to write them for a document that
+/// loads the packages `loaded` (sub-figures of the subfig package).
+fn figures_for(loaded: &BTreeSet<String>) -> String {
+    if !loaded.contains("subfig") {
+        return FIGURES.to_owned();
+    }
+    let panel = |caption: &str| {
+        format!(
+            "\\subfloat[{caption}]{{\\includegraphics[width=0.45\\linewidth]{{figures/sample.png}}}}"
+        )
+    };
+    let from = FIGURES.find("  \\begin{subfigure}").unwrap();
+    let to = FIGURES.find("  \\caption{Two subfigures.}").unwrap();
+    format!(
+        "{}  {}\\hfill\n  {}\n{}",
+        &FIGURES[..from],
+        panel("Before."),
+        panel("After."),
+        &FIGURES[to..]
+    )
+}
+
 /// A 1 x 1 PNG.
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -819,7 +906,7 @@ fn errors(issues: &[crate::latex_commands::IssueView]) -> Vec<String> {
 #[tokio::test]
 #[ignore = "needs a TeX distribution"]
 async fn workflow_figures_the_assistant_writes_compile_in_every_template() {
-    for id in ["iclr2027", "pvldb", "ieee-tii"] {
+    for id in TEMPLATES {
         let dir = temp(&format!("figures-{id}"));
         let app = tauri::test::mock_app();
         let (state, _, _) = workflow_state(&dir);
@@ -850,11 +937,12 @@ async fn workflow_figures_the_assistant_writes_compile_in_every_template() {
         // packages before \begin{document}.
         let (loaded, here) = crate::latex_commands::document_packages(&state, &text).unwrap();
         assert!(here, "{id}: the main file holds the preamble");
-        let missing = biwrite_latex::packages::missing(FIGURES, &loaded);
+        let figures = figures_for(&loaded);
+        let missing = biwrite_latex::packages::missing(&figures, &loaded);
         let after_para = text.find("We assign one").unwrap();
         let end = after_para + text[after_para..].find("\n\n").unwrap();
         let mut with = text.clone();
-        with.insert_str(end, &format!("\n\n{FIGURES}"));
+        with.insert_str(end, &format!("\n\n{figures}"));
         let at = with.find("\\begin{document}").unwrap();
         let lines: String = missing
             .iter()
@@ -886,7 +974,7 @@ async fn workflow_figures_the_assistant_writes_compile_in_every_template() {
         );
         let (loaded, _) = crate::latex_commands::document_packages(&state, &with).unwrap();
         assert!(
-            biwrite_latex::packages::missing(FIGURES, &loaded).is_empty(),
+            biwrite_latex::packages::missing(&figures, &loaded).is_empty(),
             "{id}"
         );
 
@@ -985,7 +1073,7 @@ async fn offline_chinese_errors(id: &str, translated: bool) -> Vec<String> {
 #[tokio::test]
 #[ignore = "needs a TeX distribution"]
 async fn workflow_offline_translations_of_every_template_compile() {
-    for id in ["iclr2027", "pvldb", "ieee-tii"] {
+    for id in TEMPLATES {
         let before = offline_chinese_errors(id, false).await;
         let after = offline_chinese_errors(id, true).await;
         eprintln!(
@@ -2109,9 +2197,13 @@ async fn the_paper_as_one_file_has_every_section_in_place() {
         .await
         .unwrap();
     settle(&state).await;
-    let (name, body, root_dir) =
-        crate::latex_commands::translation_tex(&state, view.text.clone(), state.engine.document(), true)
-            .unwrap();
+    let (name, body, root_dir) = crate::latex_commands::translation_tex(
+        &state,
+        view.text.clone(),
+        state.engine.document(),
+        true,
+    )
+    .unwrap();
     assert_eq!(name, "main-merged_zh.tex", "no version of main.tex");
     assert_eq!(root_dir.as_deref(), Some(dir.as_path()));
     assert!(body.contains(&to_zh("clean tables row by row")), "{body}");

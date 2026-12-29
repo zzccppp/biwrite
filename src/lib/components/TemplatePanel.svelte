@@ -1,9 +1,9 @@
 <script lang="ts">
   import { modal } from "../modal";
-  import { onMount } from "svelte";
-  import { t } from "../i18n.svelte";
-  import { errorMessage, latexIpc } from "../ipc";
-  import type { Opened, SessionView, TemplateView } from "../types";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { language, t } from "../i18n.svelte";
+  import { errorMessage, ipc, latexIpc } from "../ipc";
+  import type { Opened, SessionView, TemplateDraft, TemplateView } from "../types";
 
   interface Props {
     /** The open document is a LaTeX project that can be exported. */
@@ -20,6 +20,14 @@
   let error = $state<string | null>(null);
   let note = $state<string | null>(null);
   let confirmDelete = $state<string | null>(null);
+  /** What was picked to import, with the name and the main file as chosen. */
+  let draft = $state<TemplateDraft | null>(null);
+  let name = $state("");
+  let main = $state("");
+  /** The template imported last, shown as such. */
+  let fresh = $state<string | null>(null);
+  let list = $state<HTMLElement>();
+  let nameField = $state<HTMLInputElement>();
 
   const builtin = $derived(templates.filter((x) => x.builtin));
   const mine = $derived(templates.filter((x) => !x.builtin));
@@ -47,9 +55,26 @@
     try {
       await f();
     } catch (err) {
-      error = errorMessage(err);
+      error = said(errorMessage(err));
     } finally {
       busy = false;
+    }
+  }
+
+  /** `template:<code>:<detail>` in the language of the interface. */
+  function said(message: string): string {
+    const [, code, detail] = /^template:(\w+):([^]*)$/.exec(message) ?? [];
+    switch (code) {
+      case undefined:
+        return message;
+      case "noMain":
+      case "archive":
+      case "notUtf8":
+      case "tooLarge":
+      case "notEmpty":
+        return t(`templates.error.${code}`);
+      default:
+        return detail;
     }
   }
 
@@ -75,14 +100,39 @@
     });
   }
 
-  function importTemplate(zip: boolean): Promise<void> {
-    return run(async () => {
-      const added = await latexIpc.importTemplate(zip);
-      if (added) {
-        await reload();
-        note = t("templates.imported", { name: added.name });
-      }
+  async function pick(archive: boolean): Promise<void> {
+    let picked: TemplateDraft | null = null;
+    await run(async () => {
+      picked = await latexIpc.pickTemplate(archive);
+      if (!picked) return;
+      draft = picked;
+      name = picked.name;
+      main = picked.mains[0];
     });
+    if (!picked) return;
+    // Once the field is no longer disabled.
+    await tick();
+    nameField?.focus();
+    nameField?.select();
+  }
+
+  function importDraft(): Promise<void> {
+    return run(async () => {
+      const added = await latexIpc.importTemplate(name, main);
+      draft = null;
+      await reload();
+      fresh = added.id;
+      note = t("templates.imported", { name: added.name });
+      await tick();
+      list?.querySelector(".card.fresh")?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function dropDraft(): void {
+    if (!draft) return;
+    draft = null;
+    error = null;
+    void latexIpc.dropTemplate();
   }
 
   function exportProject(): Promise<void> {
@@ -107,19 +157,21 @@
   function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") {
       e.stopPropagation();
-      onclose();
+      if (draft && !busy) dropDraft();
+      else onclose();
     }
   }
 
   onMount(() => {
     void run(reload);
   });
+  onDestroy(dropDraft);
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
 {#snippet card(x: TemplateView)}
-  <li class="card">
+  <li class="card" class:fresh={fresh === x.id}>
     <div class="head">
       <h3>{x.name}</h3>
       {#if x.engine}<span class="engine">{x.engine}</span>{/if}
@@ -149,13 +201,20 @@
     <button class="close" onclick={onclose} aria-label={t("common.close")}>✕</button>
   </header>
 
-  <div class="body">
+  <div class="body" bind:this={list}>
     <p class="hint">{t("templates.hint")}</p>
     <h4 class="smallcaps">{t("templates.builtin")}</h4>
     <ul class="grid">
       {#each builtin as x (x.id)}{@render card(x)}{/each}
     </ul>
-    <h4 class="smallcaps">{t("templates.mine")}</h4>
+    <div class="mine">
+      <h4 class="smallcaps">{t("templates.mine")}</h4>
+      <button
+        class="link"
+        onclick={() => run(() => ipc.openLink(language.current === "zh" ? "import-zh" : "import-en"))}
+        >{t("templates.example")}</button
+      >
+    </div>
     {#if mine.length}
       <ul class="grid">
         {#each mine as x (x.id)}{@render card(x)}{/each}
@@ -165,11 +224,34 @@
     {/if}
   </div>
 
+  {#if draft}
+    <form
+      class="draft"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void importDraft();
+      }}
+    >
+      <label>
+        <span>{t("templates.name")}</span>
+        <input class="input" bind:value={name} bind:this={nameField} disabled={busy} spellcheck="false" />
+      </label>
+      <label>
+        <span>{t("templates.main")}</span>
+        <select class="input mono" bind:value={main} disabled={busy || draft.mains.length === 1}>
+          {#each draft.mains as m (m)}<option value={m}>{m}</option>{/each}
+        </select>
+      </label>
+      <button class="btn primary" type="submit" disabled={busy || !name.trim()}>{t("templates.import")}</button>
+      <button class="btn" type="button" onclick={dropDraft} disabled={busy}>{t("common.cancel")}</button>
+    </form>
+  {/if}
+
   <footer>
     <button class="btn" onclick={openFolder} disabled={busy}>{t("templates.openFolder")}</button>
     <span class="sep" aria-hidden="true"></span>
-    <button class="btn" onclick={() => importTemplate(false)} disabled={busy}>{t("templates.importFolder")}</button>
-    <button class="btn" onclick={() => importTemplate(true)} disabled={busy}>{t("templates.importZip")}</button>
+    <button class="btn" onclick={() => pick(false)} disabled={busy}>{t("templates.importFolder")}</button>
+    <button class="btn" onclick={() => pick(true)} disabled={busy}>{t("templates.importArchive")}</button>
     <button class="btn" onclick={exportProject} disabled={busy || !canExport}>{t("templates.export")}</button>
     <span class="spacer"></span>
     <button class="link" onclick={() => run(() => latexIpc.revealTemplates())}>{t("templates.reveal")}</button>
@@ -196,7 +278,8 @@
     width: min(920px, 94vw);
     max-height: 88vh;
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-auto-rows: auto;
     background: var(--paper);
     border: 1px solid var(--rule-strong);
     border-radius: 6px;
@@ -261,6 +344,34 @@
   }
   .card:hover {
     border-color: var(--rule-strong);
+  }
+  .card.fresh {
+    border-color: var(--accent);
+  }
+  .mine {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .draft {
+    display: flex;
+    align-items: end;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--rule);
+    background: var(--paper);
+  }
+  .draft label {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .draft .input {
+    width: 100%;
+    min-width: 0;
   }
   .head {
     display: flex;

@@ -182,6 +182,8 @@ const state = {
   file: "",
   files: {} as Record<string, string>,
   revealedFiles: [] as string[],
+  /** The commands of the templates window, as called. */
+  templateCalls: [] as [string, unknown][],
   exhibits: [] as { kind: string; file: string; title?: string; other?: string; popout: boolean }[],
   exhibit: null as Exhibit | null,
   exhibitMoves: [] as string[],
@@ -730,10 +732,16 @@ function sentenceOf(words: string): { from: number; to: number } {
   return { from, to };
 }
 
-const TEMPLATES: TemplateView[] = [
+/** ?import=noMain makes picking an archive fail, ?import=notUtf8 importing it. */
+const IMPORT_ERROR = PARAMS.get("import");
+
+let TEMPLATES: TemplateView[] = [
   { id: "iclr2027", builtin: true, name: "ICLR 2027", description: "Official ICLR 2027 conference template with natbib and the ICLR math commands.", main: "iclr2027_conference.tex", engine: "pdflatex", source: "https://github.com/ICLR/Master-Template", files: 7, bytes: 134_000 },
+  { id: "icml2027", builtin: true, name: "ICML 2027", description: "Official ICML 2027 style files (version 2 of 2026-12-02) with the example paper.", main: "example_paper.tex", engine: "pdflatex", source: "https://icml.cc/Conferences/2027/AuthorInstructions", files: 8, bytes: 131_000 },
   { id: "ieee-tii", builtin: true, name: "IEEE TII (Transactions on Industrial Informatics)", description: "IEEE TII article class (ieeecolor with the TII header) and IEEEtran references, with a short skeleton paper.", main: "main.tex", engine: "pdflatex", source: "https://www.ieee-ies.org/pubs/transactions-on-industrial-informatics", files: 6, bytes: 921_000 },
+  { id: "ieee-tkde", builtin: true, name: "IEEE TKDE (Transactions on Knowledge and Data Engineering)", description: "The LaTeX template IEEE lists for TKDE (Computer Society journals), with IEEEtran v1.8b and its reference style.", main: "bare_jrnl_new_sample4.tex", engine: "pdflatex", source: "https://template-selector.ieee.org", files: 4, bytes: 403_000 },
   { id: "pvldb", builtin: true, name: "VLDB (PVLDB Vol. 20, 2027)", description: "Official PVLDB template: acmart v2.19 (sigconf) with pvldb.sty, ACM reference format.", main: "main.tex", engine: "pdflatex", source: "https://github.com/vldbproceedings/VLDB-Template", files: 6, bytes: 469_000 },
+  { id: "vldbj", builtin: true, name: "VLDBJ (The VLDB Journal)", description: "Official VLDB Journal template: svjour3 v3.2 in two columns, with the Springer reference styles.", main: "template.tex", engine: "pdflatex", source: "https://link.springer.com/journal/778/submission-guidelines", files: 7, bytes: 149_000 },
   { id: "my-lab-thesis", builtin: false, name: "My lab thesis", description: "", main: "thesis.tex", engine: "xelatex", files: 23, bytes: 2_400_000 },
 ];
 
@@ -1172,9 +1180,24 @@ const handlers: Record<string, (args: Args) => unknown> = {
   },
   latex_templates: () => TEMPLATES,
   latex_new_paper: () => ({ view: session(), opened: true }),
-  latex_import_template: () => TEMPLATES[3],
+  latex_pick_template: (a) => {
+    if (IMPORT_ERROR && IMPORT_ERROR !== "notUtf8") throw new Error(`template:${IMPORT_ERROR}:AuthorKit27.zip`);
+    return a.archive
+      ? { name: "AuthorKit27", mains: ["AnonymousSubmission2027.tex", "CameraReady2027.tex", "ReproducibilityChecklist.tex"] }
+      : { name: "My paper", mains: ["main.tex"] };
+  },
+  latex_import_template: (a) => {
+    if (IMPORT_ERROR === "notUtf8") throw new Error("template:notUtf8:main.tex");
+    const added: TemplateView = { id: "imported", builtin: false, name: String(a.name).trim(), description: "", main: String(a.main), engine: "pdflatex", files: 16, bytes: 2_700_000 };
+    TEMPLATES = [...TEMPLATES.filter((x) => x.id !== added.id), added];
+    return added;
+  },
+  latex_drop_template: () => null,
   latex_export_template: () => "/Users/me/papers/gnn-icl.zip",
-  latex_delete_template: () => null,
+  latex_delete_template: (a) => {
+    TEMPLATES = TEMPLATES.filter((x) => x.id !== a.id);
+    return null;
+  },
   latex_reveal_templates: () => null,
   assist_start: (a) => {
     const req = a.request as { action: string; text: string; from: number; to: number; instruction: string; figure?: string };
@@ -1714,6 +1737,7 @@ export function installMockBackend(): void {
     (cmd, payload) => {
       const handler = handlers[cmd];
       if (!handler) throw new Error(`mock backend: no handler for ${cmd}`);
+      if (/template|open_link/.test(cmd)) state.templateCalls.push([cmd, clone(payload ?? {})]);
       // Real IPC serializes: never hand out the mock's own objects.
       const result = handler((payload ?? {}) as Args);
       return result instanceof Promise ? result.then(clone) : clone(result);

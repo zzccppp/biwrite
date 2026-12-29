@@ -610,13 +610,17 @@ export const messages = {
   "templates.confirmDelete": { en: "Delete for good", zh: "确认删除" },
   "templates.openFolder": { en: "Open LaTeX folder…", zh: "打开 LaTeX 文件夹…" },
   "templates.importFolder": { en: "Import folder…", zh: "导入文件夹…" },
-  "templates.importZip": { en: "Import .zip…", zh: "导入 .zip…" },
+  "templates.importArchive": { en: "Import archive…", zh: "导入压缩包…" },
+  "templates.name": { en: "Name", zh: "模板名称" },
+  "templates.main": { en: "Main file", zh: "主文件" },
+  "templates.import": { en: "Import", zh: "导入" },
+  "templates.example": { en: "How to import, with an example", zh: "导入示例" },
   "templates.export": { en: "Export this project…", zh: "导出当前项目…" },
   "templates.reveal": { en: "Show folder", zh: "打开模板文件夹" },
   "templates.size": { en: "{n} files · {size}", zh: "{n} 个文件 · {size}" },
   "templates.empty": {
-    en: "Import a project folder or a .zip to keep it as a template.",
-    zh: "导入项目文件夹或 .zip 后，可以作为模板反复使用。",
+    en: "Import a project folder or an archive to keep it as a template.",
+    zh: "导入项目文件夹或压缩包后，可以作为模板反复使用。",
   },
   "templates.hint": {
     en: "A new paper is a copy of the template in a folder you name. It opens and compiles right away.",
@@ -625,6 +629,26 @@ export const messages = {
   "templates.imported": { en: "Imported {name}.", zh: "已导入 {name}。" },
   "templates.exported": { en: "Exported {path}.", zh: "已导出 {path}。" },
   "templates.source": { en: "Source", zh: "来源" },
+  "templates.error.noMain": {
+    en: "There is no paper in it to compile, that is no .tex file with \\documentclass and \\begin{document}. Download the package that comes with a sample paper.",
+    zh: "里面没有可以编译的论文（同时含 \\documentclass 和 \\begin{document} 的 .tex 文件）。请下载带示例论文的模板包。",
+  },
+  "templates.error.archive": {
+    en: "This archive cannot be opened. Unpack it with another program, then use Import folder….",
+    zh: "这个压缩包打不开。请先用解压软件解压，再点「导入文件夹…」。",
+  },
+  "templates.error.notUtf8": {
+    en: "The main file is not UTF-8 text. Save it as UTF-8 in another editor, then import it again.",
+    zh: "主文件不是 UTF-8 编码。请先在其他编辑器里另存为 UTF-8，再重新导入。",
+  },
+  "templates.error.tooLarge": {
+    en: "It holds too many files. A template can have up to 600 files and 80 MB. Import only the folder of the template.",
+    zh: "文件太多。一个模板最多 600 个文件、80 MB，请只导入模板所在的文件夹。",
+  },
+  "templates.error.notEmpty": {
+    en: "That folder already has files in it. Choose a new folder name.",
+    zh: "这个文件夹里已有文件，请换一个新的文件夹名。",
+  },
 
   // ── Settings: LaTeX and the skill ────────────────────────────────
   "settings.latex": { en: "LaTeX", zh: "LaTeX" },

@@ -47,7 +47,8 @@ crates/biwrite-providers/  LLM providers. reqwest + SSE, no Tauri.
 crates/biwrite-latex/    LaTeX without Tauri: project root and engine, TeX
                          toolchain, latexmk builds (process group killed on
                          timeout), log parsing, SyncTeX, click location,
-                         templates, the Chinese mirror as a document
+                         templates and the archives they come in, the
+                         Chinese mirror as a document
 src-tauri/               Tauri 2 shell: commands, events, dialogs, file IO,
                          keychain (secrets.rs), settings.json (settings.rs),
                          glossary and export commands (glossary_commands.rs)

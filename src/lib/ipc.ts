@@ -62,6 +62,7 @@ import type {
   MaterialsView,
   Snapshot,
   SyncHit,
+  TemplateDraft,
   TemplateView,
   TexStatus,
   UpdateProgress,
@@ -127,7 +128,7 @@ export const ipc = {
   continueTranslation: (text: string, document: number) => invoke<number>("continue_translation", { text, document }),
   exportBilingual: (text: string, document: number) => invoke<ExportView | null>("export_bilingual", { text, document }),
   /** Open a known link ("skill", "repo", "releases") in the browser. */
-  openLink: (name: "skill" | "repo" | "releases") => invoke<void>("open_link", { name }),
+  openLink: (name: "skill" | "repo" | "releases" | "import-zh" | "import-en") => invoke<void>("open_link", { name }),
   /** The user guide on GitHub, in the browser. */
   openManual: (lang: "en" | "zh") => invoke<void>("open_manual", { lang }),
   /** The tray menu in the interface language. */
@@ -320,7 +321,10 @@ export const latexIpc = {
   goto: (lang: PdfLang, line: number, text: string) => invoke<Range16 | null>("latex_goto", { lang, line, text }),
   templates: () => invoke<TemplateView[]>("latex_templates"),
   newPaper: (id: string) => invoke<Opened | null>("latex_new_paper", { id }),
-  importTemplate: (zip: boolean) => invoke<TemplateView | null>("latex_import_template", { zip }),
+  /** Pick a folder or an archive to import. `importTemplate` keeps it, `dropTemplate` does not. */
+  pickTemplate: (archive: boolean) => invoke<TemplateDraft | null>("latex_pick_template", { archive }),
+  importTemplate: (name: string, main: string) => invoke<TemplateView>("latex_import_template", { name, main }),
+  dropTemplate: () => invoke<void>("latex_drop_template"),
   exportTemplate: () => invoke<string | null>("latex_export_template"),
   deleteTemplate: (id: string) => invoke<void>("latex_delete_template", { id }),
   revealTemplates: () => invoke<void>("latex_reveal_templates"),

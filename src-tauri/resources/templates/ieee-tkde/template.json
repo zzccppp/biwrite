@@ -1,0 +1,7 @@
+{
+  "name": "IEEE TKDE (Transactions on Knowledge and Data Engineering)",
+  "description": "The LaTeX template IEEE lists for TKDE (Computer Society journals), with IEEEtran v1.8b and its reference style.",
+  "main": "bare_jrnl_new_sample4.tex",
+  "engine": "pdflatex",
+  "source": "https://template-selector.ieee.org"
+}

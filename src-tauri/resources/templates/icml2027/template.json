@@ -1,0 +1,7 @@
+{
+  "name": "ICML 2027",
+  "description": "Official ICML 2027 style files (version 2 of 2026-12-02) with the example paper.",
+  "main": "example_paper.tex",
+  "engine": "pdflatex",
+  "source": "https://icml.cc/Conferences/2027/AuthorInstructions"
+}

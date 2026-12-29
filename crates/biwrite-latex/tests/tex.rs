@@ -48,7 +48,17 @@ async fn every_builtin_template_compiles_and_syncs() {
     let user = scratch("user");
     let list = templates::list(&builtin(), &user);
     let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["iclr2027", "ieee-tii", "pvldb"]);
+    assert_eq!(
+        ids,
+        [
+            "iclr2027",
+            "icml2027",
+            "ieee-tii",
+            "ieee-tkde",
+            "pvldb",
+            "vldbj"
+        ]
+    );
     for t in &list {
         let dest = scratch(&t.id);
         let (dir, _) = templates::find(&builtin(), &user, &t.id).unwrap();

@@ -303,6 +303,12 @@ pub fn known_link(name: &str) -> Option<&'static str> {
         "repo" => Some("https://github.com/zzccppp/biwrite"),
         "releases" => Some("https://github.com/zzccppp/biwrite/releases"),
         "manual-zh" | "manual-en" => Some(manual_url(&name[7..])),
+        "import-zh" => Some(
+            "https://github.com/zzccppp/biwrite/blob/master/docs/import-template.md#%E4%B8%AD%E6%96%87",
+        ),
+        "import-en" => {
+            Some("https://github.com/zzccppp/biwrite/blob/master/docs/import-template.md#english")
+        }
         _ => None,
     }
 }

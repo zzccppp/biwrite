@@ -9,7 +9,7 @@ use std::ops::Range;
 use serde::Serialize;
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-use crate::assist::{DiffPart, block, diff, lines, strip_fence, tag};
+use crate::assist::{DiffPart, block, diff, lines, strip_fence, subfigures, tag};
 
 /// An error TeX reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -255,6 +255,7 @@ pub fn answer_fix_prompt(req: &AnswerFixRequest<'_>) -> (String, String) {
                 " inside it, since the preamble is in another file and cannot be changed.",
             );
         }
+        user.push_str(subfigures(req.packages.unwrap_or_default()));
         user.push_str(" Change nothing else, and when it fits as it is, return it unchanged.");
     } else {
         user.push_str(" The document now fails to compile with the errors in <errors>, which it did not have before. Fix them");
@@ -263,6 +264,7 @@ pub fn answer_fix_prompt(req: &AnswerFixRequest<'_>) -> (String, String) {
         } else {
             user.push_str(" in <inserted>. The preamble is in another file and cannot be changed, so make <inserted> work with what is loaded and define the colors and commands it needs inside it.");
         }
+        user.push_str(subfigures(req.packages.unwrap_or_default()));
     }
     user.push_str(
         " Keep what <inserted> shows and says: its content, data, labels, caption and \\label.",

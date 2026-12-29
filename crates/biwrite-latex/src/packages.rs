@@ -76,6 +76,10 @@ const BRINGS: &[(&str, &[&str])] = &[
     ("amssymb", &["amsfonts"]),
 ];
 
+/// Packages for sub-figures. LaTeX stops with an error when a document loads
+/// two of them.
+const SUBFIGURES: &[&str] = &["subcaption", "subfig", "subfigure"];
+
 /// Names in `\usepackage[...]{a,b}` and `\RequirePackage{...}` of `text`
 /// (comments ignored).
 fn named_packages(text: &str) -> Vec<String> {
@@ -230,10 +234,13 @@ pub fn required(snippet: &str) -> Vec<&'static str> {
     out
 }
 
-/// Of the packages `snippet` needs, those the document does not load.
+/// Of the packages `snippet` needs, those the document does not load and
+/// can load beside its own.
 pub fn missing(snippet: &str, loaded: &BTreeSet<String>) -> Vec<String> {
+    let has_subfigures = SUBFIGURES.iter().any(|p| loaded.contains(*p));
     required(snippet)
         .into_iter()
+        .filter(|p| !(has_subfigures && SUBFIGURES.contains(p)))
         .filter(|p| {
             // pgfplots loads tikz itself.
             let loaded_already =
@@ -305,5 +312,11 @@ mod tests {
         assert_eq!(missing(table, &have), ["multirow", "colortbl"]);
         let have: BTreeSet<String> = ["pgfplots".to_owned(), "tikz".to_owned()].into();
         assert!(missing(plot, &have).is_empty());
+
+        // The IEEE sample paper loads subfig, which subcaption cannot join.
+        let sub = "\\begin{subfigure}{3cm}\\includegraphics{a}\\end{subfigure}";
+        let have: BTreeSet<String> = ["subfig".to_owned()].into();
+        assert_eq!(missing(sub, &have), ["graphicx"]);
+        assert_eq!(missing(sub, &BTreeSet::new()), ["graphicx", "subcaption"]);
     }
 }

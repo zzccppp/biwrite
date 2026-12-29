@@ -427,30 +427,17 @@ pub fn source_files(
     (files, truncated)
 }
 
-/// The main file of a folder: a compilable `.tex` directly in it, by
-/// preference `main.tex`, `paper.tex`, `<folder>.tex`, then the largest.
-pub fn find_main(dir: &Path) -> Option<PathBuf> {
-    let folder = dir
-        .file_name()
-        .map(|n| format!("{}.tex", n.to_string_lossy()))
-        .unwrap_or_default();
-    let mut mains: Vec<(PathBuf, u64)> = fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "tex") && p.is_file())
-        .filter_map(|p| {
-            let text = fs::read_to_string(&p).ok()?;
-            is_main(&text).then(|| {
-                let size = text.len() as u64;
-                (p, size)
-            })
-        })
-        .collect();
+/// Sort main files (relative paths with their sizes) so that the one that
+/// looks most like the paper comes first: the least deep, by preference
+/// `main.tex`, `paper.tex`, `<folder>.tex`, then the largest. Documentation,
+/// checklists, replies and backups go last. In a package with a template per
+/// year (`iclr2026/…`, `iclr2027/…`) the latest year goes first.
+pub(crate) fn order_mains(mains: &mut [(PathBuf, u64)], folder: &str) {
+    let folder = format!("{folder}.tex").to_lowercase();
     let rank = |p: &Path| {
         let name = p
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(|n| n.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         match name.as_str() {
             "main.tex" => 0,
@@ -459,8 +446,88 @@ pub fn find_main(dir: &Path) -> Option<PathBuf> {
             _ => 3,
         }
     };
-    mains.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(b.1.cmp(&a.1)));
-    mains.into_iter().next().map(|(p, _)| p)
+    let key = |p: &Path| (beside_the_paper(p), p.components().count(), rank(p));
+    mains.sort_by(|a, b| {
+        key(&a.0)
+            .cmp(&key(&b.0))
+            .then(b.1.cmp(&a.1))
+            .then(a.0.cmp(&b.0))
+    });
+    if let Some(year) = mains.first().and_then(|m| year_in(&m.0)) {
+        let latest = mains
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !beside_the_paper(&m.0))
+            .filter_map(|(i, m)| Some((year_in(&m.0)?, std::cmp::Reverse(i))))
+            .max();
+        if let Some((y, std::cmp::Reverse(i))) = latest
+            && y > year
+        {
+            mains[..=i].rotate_right(1);
+        }
+    }
+}
+
+/// A document that comes with a paper or a template but is not the paper.
+fn beside_the_paper(path: &Path) -> bool {
+    let name = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let joined: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    ["howto", "checklist", "backup", "copyright", "testflow"]
+        .iter()
+        .any(|part| joined.contains(part))
+        || name.ends_with("doc")
+        || name.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            word.starts_with("supplement")
+                || matches!(
+                    word,
+                    "supp"
+                        | "cover"
+                        | "letter"
+                        | "rebuttal"
+                        | "response"
+                        | "guide"
+                        | "manual"
+                        | "instructions"
+                        | "readme"
+                        | "docs"
+                        | "old"
+                        | "bak"
+                )
+        })
+}
+
+/// The latest year (2000 to 2099) in the names of `path`.
+fn year_in(path: &Path) -> Option<u32> {
+    let text = path.to_string_lossy();
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|d| d.len() == 4 && d.starts_with("20"))
+        .filter_map(|d| d.parse().ok())
+        .max()
+}
+
+/// The main file of a folder: the compilable `.tex` directly in it that
+/// [`order_mains`] puts first.
+pub fn find_main(dir: &Path) -> Option<PathBuf> {
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut mains: Vec<(PathBuf, u64)> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "tex") && p.is_file())
+        .filter_map(|p| {
+            let text = fs::read_to_string(&p).ok()?;
+            let name = p.file_name().map(PathBuf::from)?;
+            is_main(&text).then_some((name, text.len() as u64))
+        })
+        .collect();
+    order_mains(&mut mains, &folder);
+    mains.into_iter().next().map(|(name, _)| dir.join(name))
 }
 
 /// `/a/./b/../c.tex` → `/a/c.tex`, without touching the file system.
@@ -595,6 +662,65 @@ mod tests {
             dir.join("paper_zh.tex")
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_likeliest_main_file_goes_first() {
+        let first = |folder: &str, files: &[(&str, u64)]| {
+            let mut mains: Vec<(PathBuf, u64)> =
+                files.iter().map(|(f, n)| (PathBuf::from(f), *n)).collect();
+            order_mains(&mut mains, folder);
+            mains.remove(0).0.to_string_lossy().into_owned()
+        };
+        // IEEE's package for the Computer Society.
+        assert_eq!(
+            first(
+                "Computer_Society_LaTeX_template",
+                &[
+                    ("New_IEEEtran_how-to.tex", 33791),
+                    ("bare_jrnl_new_sample4.tex", 25709)
+                ]
+            ),
+            "bare_jrnl_new_sample4.tex"
+        );
+        // One template per year.
+        assert_eq!(
+            first(
+                "Master-Template",
+                &[
+                    ("iclr2019_conference.tex", 15353),
+                    ("iclr2026/iclr2026_conference.tex", 15502),
+                    ("iclr2027/iclr2027_conference.tex", 18335)
+                ]
+            ),
+            "iclr2027/iclr2027_conference.tex"
+        );
+        // A paper is not taken for its backup, and a year in the name of
+        // another file does not beat `main.tex`.
+        assert_eq!(
+            first(
+                "p",
+                &[("old/main.tex", 9), ("main.tex", 1), ("tkde2027.tex", 9)]
+            ),
+            "main.tex"
+        );
+        assert_eq!(
+            first("p", &[("x_backup_2027.tex", 9), ("x_2026.tex", 1)]),
+            "x_2026.tex"
+        );
+        assert_eq!(first("p", &[("P.tex", 1), ("other.tex", 9)]), "P.tex");
+        // Words of a topic are not documentation.
+        for name in ["data_discovery.tex", "guided_diffusion.tex", "support.tex"] {
+            assert_eq!(first("p", &[(name, 9), ("draft.tex", 1)]), name);
+        }
+        for name in [
+            "elsdoc.tex",
+            "rebuttal.tex",
+            "supplementary.tex",
+            "cover-letter.tex",
+        ] {
+            assert_eq!(first("p", &[(name, 9), ("draft.tex", 1)]), "draft.tex");
+        }
     }
 
     #[test]

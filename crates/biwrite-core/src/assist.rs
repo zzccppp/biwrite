@@ -246,6 +246,17 @@ fn markup(mode: Mode) -> &'static str {
     }
 }
 
+/// How to write sub-figures in a document that loads subfig (as IEEE's sample
+/// papers do), which has no `subfigure` environment and keeps subcaption
+/// from loading.
+pub(crate) fn subfigures(packages: &[String]) -> &'static str {
+    if packages.iter().any(|p| p == "subfig") {
+        " Sub-figures use \\subfloat of the subfig package loaded here, never the subfigure environment, since subcaption cannot be loaded beside it."
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn block(out: &mut String, tag: &str, body: &str) {
     out.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", body.trim()));
 }
@@ -418,7 +429,8 @@ pub fn build(req: &Request<'_>, skill: &Skill) -> Prompt {
         ),
         Action::Figure => match req.mode {
             Mode::Latex if req.packages.is_some() => format!(
-                "Write the LaTeX for the figure or table that <instruction> asks for, following the figure and table rules. It is inserted after the text in <target>. Give it a caption and a \\label. Prefer the packages in <loaded_packages>; beyond them use only common ones (tikz, pgfplots, booktabs, graphicx, multirow, xcolor), never \\usepackage, and name any package it needs that is not loaded in the change notes. {COLOURS}"
+                "Write the LaTeX for the figure or table that <instruction> asks for, following the figure and table rules. It is inserted after the text in <target>. Give it a caption and a \\label. Prefer the packages in <loaded_packages>; beyond them use only common ones (tikz, pgfplots, booktabs, graphicx, multirow, xcolor), never \\usepackage, and name any package it needs that is not loaded in the change notes.{} {COLOURS}",
+                subfigures(req.packages.unwrap_or_default())
             ),
             Mode::Latex => format!(
                 "Write the LaTeX for the figure or table that <instruction> asks for, following the figure and table rules. It is inserted after the text in <target>. Use only common packages (tikz, pgfplots, booktabs, graphicx), give it a caption and a \\label, and make it compile on its own inside the document. {COLOURS}"

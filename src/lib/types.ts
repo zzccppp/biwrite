@@ -848,6 +848,13 @@ export interface TemplateView {
   bytes: number;
 }
 
+/** A folder or an archive picked to become a template. */
+export interface TemplateDraft {
+  name: string;
+  /** The files that can be the paper, the likeliest first. */
+  mains: string[];
+}
+
 /** A click on the PDF: page (1-based), point in PDF points from the top
  * left, the text-layer run under it and the click's offset in that run. */
 export interface PdfPick {

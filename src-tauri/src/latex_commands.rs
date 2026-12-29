@@ -172,6 +172,8 @@ pub struct LatexState {
     /// Wakes builds waiting for their turn when one is replaced or
     /// cancelled, or the window closes.
     changed: tokio::sync::Notify,
+    /// The template picked in this window and not imported yet.
+    draft: Mutex<Option<Arc<latex::Draft>>>,
 }
 
 impl LatexState {
@@ -189,6 +191,7 @@ impl LatexState {
             latest: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
             changed: tokio::sync::Notify::new(),
+            draft: Mutex::new(None),
         }
     }
 
@@ -205,6 +208,12 @@ impl LatexState {
             },
             ..Self::new(self.builtin.clone(), self.user.clone())
         }
+    }
+
+    /// Replace the template picked. An unpacked archive goes with the draft
+    /// it belongs to.
+    pub(crate) fn set_draft(&self, draft: Option<latex::Draft>) {
+        *self.draft.lock().unwrap_or_else(PoisonError::into_inner) = draft.map(Arc::new);
     }
 
     /// This window's own folder for `base` (`.biwrite/zh` →
@@ -680,12 +689,8 @@ pub async fn latex_open_folder(
     let Some(dir) = files::pick_folder(&app, &window, "Open a LaTeX project folder").await else {
         return Ok(None);
     };
-    let main = latex::find_main(&dir).ok_or_else(|| {
-        fail(format!(
-            "{} has no main .tex file (one with \\documentclass and \\begin{{document}})",
-            dir.display()
-        ))
-    })?;
+    let main = latex::find_main(&dir)
+        .ok_or_else(|| panel_err(latex::TemplateError::NoMain(dir.display().to_string())))?;
     crate::windows::open_from(&app, &window, &state, main)
         .await
         .map(Some)
@@ -3072,7 +3077,7 @@ pub async fn latex_new_paper(
     id: String,
 ) -> CommandResult<Option<crate::windows::Opened>> {
     let (dir, t) =
-        templates::find(&state.latex.builtin, &state.latex.user, &id).map_err(template_err)?;
+        templates::find(&state.latex.builtin, &state.latex.user, &id).map_err(panel_err)?;
     let suggested = format!("{}-paper", t.id);
     let Some(dest) = files::pick_new_folder(&app, &window, "New paper folder", &suggested).await
     else {
@@ -3081,42 +3086,95 @@ pub async fn latex_new_paper(
     let main = tokio::task::spawn_blocking(move || templates::instantiate(&dir, &dest))
         .await
         .map_err(|e| CommandError::Task(e.to_string()))?
-        .map_err(template_err)?;
+        .map_err(panel_err)?;
     log::info!("new paper from template {id}");
     crate::windows::open_from(&app, &window, &state, main)
         .await
         .map(Some)
 }
 
-/// Import a template from a project folder or a `.zip`.
+/// An error of the templates window as `template:<code>:<detail>`, which the
+/// interface says in its own language.
+fn panel_err(e: latex::TemplateError) -> CommandError {
+    fail(format!("template:{}:{e}", e.code()))
+}
+
+/// What the author checks before a template is imported.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftView {
+    pub name: String,
+    /// The files that can be the paper, the likeliest first.
+    pub mains: Vec<String>,
+}
+
+/// Archives [`latex::Draft::from_archive`] reads.
+const ARCHIVES: &[&str] = &["zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz"];
+
+/// Pick a project folder or an archive to import as a template. Nothing is
+/// kept until [`latex_import_template`].
 #[tauri::command]
-pub async fn latex_import_template(
+pub async fn latex_pick_template(
     app: AppHandle,
     window: WebviewWindow,
     state: Doc,
-    zip: bool,
-) -> CommandResult<Option<Template>> {
-    let picked = if zip {
-        files::pick_open_kind(&app, &window, "Template archive (.zip)", &["zip"]).await
+    archive: bool,
+) -> CommandResult<Option<DraftView>> {
+    let picked = if archive {
+        files::pick_open_kind(&app, &window, "Template archive", ARCHIVES).await
     } else {
         files::pick_folder(&app, &window, "Import a LaTeX project folder as a template").await
     };
     let Some(src) = picked else {
         return Ok(None);
     };
-    let user = state.latex.user.clone();
-    let t = tokio::task::spawn_blocking(move || {
-        if zip {
-            templates::import_zip(&src, &user)
+    let draft = tokio::task::spawn_blocking(move || {
+        if archive {
+            latex::Draft::from_archive(&src, &std::env::temp_dir())
         } else {
-            templates::import_folder(&src, &user, None)
+            latex::Draft::from_folder(&src)
         }
     })
     .await
     .map_err(|e| CommandError::Task(e.to_string()))?
-    .map_err(template_err)?;
+    .map_err(panel_err)?;
+    let view = DraftView {
+        name: draft.name.clone(),
+        mains: draft.mains.clone(),
+    };
+    state.latex.set_draft(Some(draft));
+    Ok(Some(view))
+}
+
+/// Import the picked template as `name`, with `main` as the paper.
+#[tauri::command]
+pub async fn latex_import_template(
+    state: Doc,
+    name: String,
+    main: String,
+) -> CommandResult<Template> {
+    let draft = state
+        .latex
+        .draft
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .ok_or_else(|| fail("no template was picked"))?;
+    let user = state.latex.user.clone();
+    let t = tokio::task::spawn_blocking(move || draft.import(&main, &name, &user))
+        .await
+        .map_err(|e| CommandError::Task(e.to_string()))?
+        .map_err(panel_err)?;
+    state.latex.set_draft(None);
     log::info!("imported template {}", t.id);
-    Ok(Some(t))
+    Ok(t)
+}
+
+/// The author does not import the picked template.
+#[tauri::command]
+pub async fn latex_drop_template(state: Doc) -> CommandResult<()> {
+    state.latex.set_draft(None);
+    Ok(())
 }
 
 /// Export the open project as a template archive.
@@ -3151,14 +3209,14 @@ pub async fn latex_export_template(
     let count = tokio::task::spawn_blocking(move || templates::export_zip(&p.dir, &p.root, &out))
         .await
         .map_err(|e| CommandError::Task(e.to_string()))?
-        .map_err(template_err)?;
+        .map_err(panel_err)?;
     log::info!("exported {count} files as a template");
     Ok(Some(dest.display().to_string()))
 }
 
 #[tauri::command]
 pub async fn latex_delete_template(state: Doc, id: String) -> CommandResult<()> {
-    templates::delete(&state.latex.builtin, &state.latex.user, &id).map_err(template_err)
+    templates::delete(&state.latex.builtin, &state.latex.user, &id).map_err(panel_err)
 }
 
 #[tauri::command]

@@ -66,7 +66,7 @@ Each feature name below links to its section.
 \item[{\hyperref[sec:pair]{Your existing Chinese version}}] \texttt{paper\_zh.tex} or \texttt{sections\_zh/} pair with the English paragraph by paragraph. Edit either side and the matching paragraph of the other file is updated in place, with the rest unchanged.
 \item[{\hyperref[sec:assist]{Writing assistant}}] Polish (as you ask, when you write a request), ask, write new paragraphs in the manner of a reference paper, write figures (LaTeX code, a PDF picture or an editable PowerPoint diagram, traced from an image or in the style of one), fix LaTeX errors, or rewrite a translation and let the paragraph follow. A reference can be added as a file or taken from the materials folder, packages a figure needs are added, and in a LaTeX paper \ui{Accept} compiles before it applies. Jobs run in the background, and you decide what is applied.
 \item[{\hyperref[sec:materials]{My materials}}] The folders of research-builder's \texttt{materials/}. Your papers give the voice to write in, your papers and figures serve as references, and your icons go into PowerPoint figures.
-\item[{\hyperref[sec:templates]{Paper templates}}] VLDB, ICLR 2027 and IEEE TII built in. Your own projects can be imported as templates, and the open project exported.
+\item[{\hyperref[sec:templates]{Paper templates}}] ICLR 2027, ICML 2027, VLDB, VLDBJ, IEEE TKDE and IEEE TII built in. Official packages and your own projects can be imported as templates, and the open project exported.
 \item[{\hyperref[sec:provider]{APIs and key pools}}] OpenAI-compatible, OpenAI Responses and Anthropic APIs. A provider holds several keys, uses them evenly, moves to another key on rate limits, and takes a new key in place of an old one.
 \item[{\hyperref[sec:log]{Request log} and \hyperref[sec:update]{updates}}] The log records the model, reasoning effort and service tier of every request. Any version published on GitHub can be installed from inside the app.
 \item[{\hyperref[sec:tray]{Close to the tray}}] Closed, the window hides and BiWrite stays in the menu bar or notification area with the document and its translations. A click on the icon brings it back.
@@ -280,10 +280,10 @@ On the Chinese PDF (\fig{l-export}):
 \label{sec:templates}
 \ui{New} opens \ui{Papers and templates} (\fig{l-templates}).
 \begin{itemize}
-\item The built-in templates are VLDB (PVLDB volume 20, 2027), ICLR 2027 and IEEE TII. The first two use the official template files, and TII comes with a short skeleton paper.
+\item The built-in templates are ICLR 2027, ICML 2027, VLDB (PVLDB volume 20, 2027), VLDBJ, IEEE TKDE and IEEE TII. The first five use the official template files, and TII comes with a short skeleton paper.
 \item \n{1} \ui{New paper…} copies a template into a folder you name and opens the main file. The PDF tab compiles it.
 \item \n{2} \ui{Open LaTeX folder…} opens an existing paper project.
-\item \n{3} \ui{Import folder…} and \ui{Import .zip…} keep an existing project as a template of your own, listed under \ui{My templates}.
+\item \n{3} \ui{Import folder…} and \ui{Import archive…} keep an official package or an existing project as a template of your own, listed under \ui{My templates}. After picking one you can change its \ui{Name} and choose as \ui{Main file} the \texttt{.tex} a new paper opens. \ui{How to import, with an example} beside \ui{My templates} goes through each step with the official AAAI 2027 template.
 \item \n{4} \ui{Export this project…} zips the open project with a template manifest, for others to import.
 \end{itemize}
 

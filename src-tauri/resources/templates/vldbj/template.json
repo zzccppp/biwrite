@@ -1,0 +1,7 @@
+{
+  "name": "VLDBJ (The VLDB Journal)",
+  "description": "Official VLDB Journal template: svjour3 v3.2 in two columns, with the Springer reference styles.",
+  "main": "template.tex",
+  "engine": "pdflatex",
+  "source": "https://link.springer.com/journal/778/submission-guidelines"
+}

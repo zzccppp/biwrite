@@ -3,18 +3,23 @@
 //! folder. A new paper is a copy of a template in a folder the user names.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::{Engine, engine_for, find_main};
+use crate::archive::{self, Unpacked};
+use crate::project::{Engine, is_main, order_mains, project_engine, uncommented};
 
 pub const MANIFEST: &str = "template.json";
 
-/// Most files and bytes copied from one template, project or archive.
+/// Most files and bytes copied from one template or project.
 const MAX_FILES: usize = 600;
 const MAX_BYTES: u64 = 80 * 1024 * 1024;
+
+/// Most files looked at to find the main files of a folder. A publisher's
+/// package can hold many more files than the one template taken from it.
+const MAX_LOOKED_AT: usize = 6000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,8 +60,10 @@ pub enum TemplateError {
     NotEmpty(String),
     #[error("too large: more than {MAX_FILES} files or {} MB", MAX_BYTES / 1024 / 1024)]
     TooLarge,
-    #[error("the archive is not a usable .zip: {0}")]
-    Zip(String),
+    #[error("the archive cannot be read: {0}")]
+    Archive(String),
+    #[error("{0} is not UTF-8 text")]
+    NotUtf8(String),
     #[error("{path}: {source}")]
     Io {
         path: String,
@@ -64,7 +71,24 @@ pub enum TemplateError {
     },
 }
 
-fn io(path: &Path) -> impl FnOnce(std::io::Error) -> TemplateError + '_ {
+impl TemplateError {
+    /// A short name of the kind of error, for the interface to say it in
+    /// its own language.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unknown(_) => "unknown",
+            Self::Builtin => "builtin",
+            Self::NoMain(_) => "noMain",
+            Self::NotEmpty(_) => "notEmpty",
+            Self::TooLarge => "tooLarge",
+            Self::Archive(_) => "archive",
+            Self::NotUtf8(_) => "notUtf8",
+            Self::Io { .. } => "io",
+        }
+    }
+}
+
+pub(crate) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> TemplateError + '_ {
     move |source| TemplateError::Io {
         path: path.display().to_string(),
         source,
@@ -123,30 +147,62 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 /// Source files of a project folder (relative paths), leaving out hidden
 /// files, build output and the compiled PDF of `main`.
 pub fn project_files(dir: &Path, main: Option<&Path>) -> Result<Vec<PathBuf>, TemplateError> {
-    let output = main
-        .and_then(Path::file_stem)
-        .map(|s| format!("{}.pdf", s.to_string_lossy()));
+    let output = main.map(|m| {
+        m.strip_prefix(dir)
+            .map_or_else(
+                |_| PathBuf::from(m.file_name().unwrap_or_default()),
+                Path::to_path_buf,
+            )
+            .with_extension("pdf")
+    });
     let mut out = Vec::new();
-    let mut bytes = 0u64;
+    let mut left = (MAX_FILES, MAX_BYTES);
     walk(
         dir,
         Path::new(""),
         0,
         output.as_deref(),
         &mut out,
-        &mut bytes,
+        &mut left,
     )?;
     out.sort();
     Ok(out)
 }
 
+/// The files of a template rooted at `main` in `dir`. These are its
+/// [`project_files`], the `.bbl` of a paper that comes without its `.bib`
+/// (as arXiv sources do), and the `.latexmkrc` its build needs.
+fn template_files(dir: &Path, main: &Path) -> Result<Vec<PathBuf>, TemplateError> {
+    let mut files = project_files(dir, Some(main))?;
+    let bbl = main.with_extension("bbl");
+    if !files.iter().any(|f| has_extension(f, "bib"))
+        && bbl.is_file()
+        && let Ok(rel) = bbl.strip_prefix(dir)
+    {
+        files.push(rel.to_path_buf());
+    }
+    let rc = main.with_file_name(".latexmkrc");
+    if rc.is_file()
+        && let Ok(rel) = rc.strip_prefix(dir)
+    {
+        files.push(rel.to_path_buf());
+    }
+    Ok(files)
+}
+
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case(extension))
+}
+
+/// `left` is how many files and bytes may still be added.
 fn walk(
     root: &Path,
     rel: &Path,
     depth: usize,
-    output: Option<&str>,
+    output: Option<&Path>,
     out: &mut Vec<PathBuf>,
-    bytes: &mut u64,
+    left: &mut (usize, u64),
 ) -> Result<(), TemplateError> {
     if depth > 8 {
         return Ok(());
@@ -166,7 +222,7 @@ fn walk(
         let Ok(kind) = e.file_type() else { continue };
         if kind.is_dir() {
             if !SKIP_DIRS.contains(&name.as_str()) {
-                walk(root, &path, depth + 1, output, out, bytes)?;
+                walk(root, &path, depth + 1, output, out, left)?;
             }
             continue;
         }
@@ -175,15 +231,16 @@ fn walk(
                 .iter()
                 .any(|x| name.ends_with(&format!(".{x}")))
             || name.ends_with("-blx.bib")
-            || depth == 0 && output == Some(name.as_str())
+            || output == Some(path.as_path())
         {
             continue;
         }
-        *bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
-        out.push(path);
-        if out.len() > MAX_FILES || *bytes > MAX_BYTES {
+        let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+        if left.0 == 0 || left.1 < size {
             return Err(TemplateError::TooLarge);
         }
+        *left = (left.0 - 1, left.1 - size);
+        out.push(path);
     }
     Ok(())
 }
@@ -196,7 +253,7 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 
 fn describe(dir: &Path, builtin: bool) -> Option<Template> {
     let manifest = read_manifest(dir)?;
-    let files = project_files(dir, None).ok()?;
+    let files = copied_files(dir, &manifest).ok()?;
     let bytes = files
         .iter()
         .filter_map(|f| fs::metadata(dir.join(f)).ok())
@@ -209,6 +266,11 @@ fn describe(dir: &Path, builtin: bool) -> Option<Template> {
         files: files.len(),
         bytes,
     })
+}
+
+/// What a new paper gets from the template in `dir`.
+fn copied_files(dir: &Path, manifest: &Manifest) -> Result<Vec<PathBuf>, TemplateError> {
+    template_files(dir, &dir.join(&manifest.main))
 }
 
 /// Built-in templates first (in folder order), then the user's by name.
@@ -255,14 +317,195 @@ pub fn instantiate(template: &Path, dest: &Path) -> Result<PathBuf, TemplateErro
     if fs::read_dir(dest).is_ok_and(|mut d| d.next().is_some()) {
         return Err(TemplateError::NotEmpty(dest.display().to_string()));
     }
-    for rel in project_files(template, None)? {
-        let to = dest.join(&rel);
+    copy_files(template, &copied_files(template, &manifest)?, dest)?;
+    Ok(dest.join(manifest.main))
+}
+
+fn copy_files(from: &Path, files: &[PathBuf], to: &Path) -> Result<(), TemplateError> {
+    for rel in files {
+        let to = to.join(rel);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(io(parent))?;
         }
-        fs::copy(template.join(&rel), &to).map_err(io(&to))?;
+        fs::copy(from.join(rel), &to).map_err(io(&to))?;
     }
-    Ok(dest.join(manifest.main))
+    Ok(())
+}
+
+/// A folder, or an unpacked archive, about to become a template. The author
+/// sees its suggested name and its main files, then [`Draft::import`]s it.
+#[derive(Debug)]
+pub struct Draft {
+    /// The name suggested for the template.
+    pub name: String,
+    /// The files that compile on their own, relative to the folder with `/`
+    /// separators, the one that looks most like the paper first.
+    pub mains: Vec<String>,
+    root: PathBuf,
+    /// The description of a template exported by BiWrite.
+    manifest: Option<Manifest>,
+    /// Where an archive was unpacked, removed with the draft.
+    _unpacked: Option<Unpacked>,
+}
+
+impl Draft {
+    pub fn from_folder(src: &Path) -> Result<Self, TemplateError> {
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self::new(src.to_path_buf(), &name, &name, None)
+    }
+
+    /// Unpack `archive` (a template exported by BiWrite, a publisher's
+    /// package, or any LaTeX project) under `temp`.
+    pub fn from_archive(archive: &Path, temp: &Path) -> Result<Self, TemplateError> {
+        let file = archive
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let unpacked = archive::unpack(archive, temp)?;
+        // Single folders around the project.
+        let mut root = unpacked.dir().to_path_buf();
+        for _ in 0..4 {
+            match only_folder(&root) {
+                Some(inner) if !root.join(MANIFEST).is_file() => root = inner,
+                _ => break,
+            }
+        }
+        Self::new(root, archive::stem(&file), &file, Some(unpacked))
+    }
+
+    /// `label` names what was picked in an error.
+    fn new(
+        root: PathBuf,
+        name: &str,
+        label: &str,
+        unpacked: Option<Unpacked>,
+    ) -> Result<Self, TemplateError> {
+        let manifest = read_manifest(&root).filter(|m| root.join(&m.main).is_file());
+        let mut mains = mains(&root)?;
+        if let Some(m) = &manifest {
+            mains.retain(|x| *x != m.main);
+            mains.insert(0, m.main.clone());
+        }
+        if mains.is_empty() {
+            return Err(TemplateError::NoMain(label.to_owned()));
+        }
+        let name = match &manifest {
+            Some(m) => m.name.clone(),
+            None => name.replace('_', " ").trim().to_owned(),
+        };
+        Ok(Self {
+            name: if name.is_empty() {
+                "Template".into()
+            } else {
+                name
+            },
+            mains,
+            root,
+            manifest,
+            _unpacked: unpacked,
+        })
+    }
+
+    /// Copy the template of the main file `main` into the user's templates
+    /// as `name`.
+    pub fn import(&self, main: &str, name: &str, user: &Path) -> Result<Template, TemplateError> {
+        if !self.mains.iter().any(|m| m == main) {
+            return Err(TemplateError::Unknown(main.to_owned()));
+        }
+        let path = self.root.join(main);
+        let text = String::from_utf8(fs::read(&path).map_err(io(&path))?)
+            .map_err(|_| TemplateError::NotUtf8(main.to_owned()))?;
+        let root = self.root_of(Path::new(main));
+        let files = template_files(&root, &path)?;
+        let name = match name.trim() {
+            "" => self.name.as_str(),
+            name => name,
+        };
+        let described = self.manifest.as_ref().filter(|m| m.main == main);
+        let manifest = Manifest {
+            name: name.to_owned(),
+            description: described.map(|m| m.description.clone()).unwrap_or_default(),
+            main: relative(&path, &root),
+            engine: described
+                .and_then(|m| m.engine)
+                .or_else(|| Some(project_engine(&path, &text))),
+            source: described.and_then(|m| m.source.clone()),
+        };
+        let dest = unique_dir(user, &slug(name))?;
+        let result = copy_files(&root, &files, &dest)
+            .and_then(|()| write_manifest(&dest, &manifest))
+            .and_then(|()| {
+                describe(&dest, false).ok_or_else(|| TemplateError::NoMain(name.to_owned()))
+            });
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&dest);
+        }
+        result
+    }
+
+    /// The folder to copy for the main file `main`. A main file in a folder
+    /// of its own is a template of its own (one of several in a publisher's
+    /// package), unless that folder names files outside it.
+    fn root_of(&self, main: &Path) -> PathBuf {
+        let Some(dir) = main.parent().filter(|d| !d.as_os_str().is_empty()) else {
+            return self.root.clone();
+        };
+        let own = self.root.join(dir);
+        let outside = fs::read_dir(&own)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| has_extension(p, "tex"))
+            .any(|p| {
+                let text = fs::read(&p).unwrap_or_default();
+                uncommented(&String::from_utf8_lossy(&text)).contains("../")
+            });
+        if self.manifest.is_some() || outside {
+            self.root.clone()
+        } else {
+            own
+        }
+    }
+}
+
+/// The folder in `dir`, when that is all there is.
+fn only_folder(dir: &Path) -> Option<PathBuf> {
+    let mut entries = fs::read_dir(dir).ok()?.filter_map(Result::ok).filter(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        !name.starts_with('.') && name != "__MACOSX"
+    });
+    let first = entries.next()?;
+    (entries.next().is_none() && first.file_type().is_ok_and(|t| t.is_dir())).then(|| first.path())
+}
+
+/// The `.tex` files in and below `dir` that compile on their own, the one
+/// that looks most like the paper first.
+fn mains(dir: &Path) -> Result<Vec<String>, TemplateError> {
+    let mut files = Vec::new();
+    let mut left = (MAX_LOOKED_AT, u64::MAX);
+    walk(dir, Path::new(""), 0, None, &mut files, &mut left)?;
+    let mut found: Vec<(PathBuf, u64)> = files
+        .into_iter()
+        .filter(|f| has_extension(f, "tex"))
+        .filter_map(|f| {
+            let bytes = fs::read(dir.join(&f)).ok()?;
+            is_main(&String::from_utf8_lossy(&bytes)).then_some((f, bytes.len() as u64))
+        })
+        .collect();
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    order_mains(&mut found, &folder);
+    Ok(found
+        .iter()
+        .map(|(f, _)| relative(f, Path::new("")))
+        .collect())
 }
 
 /// Copy a project folder into the user's templates. `name` defaults to the
@@ -272,90 +515,20 @@ pub fn import_folder(
     user: &Path,
     name: Option<&str>,
 ) -> Result<Template, TemplateError> {
-    let main = find_main(src).ok_or_else(|| TemplateError::NoMain(src.display().to_string()))?;
-    let files = project_files(src, Some(&main))?;
-    let name = name
-        .map(str::to_owned)
-        .or_else(|| src.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "Template".into());
-    let dest = unique_dir(user, &slug(&name))?;
-    let result = (|| {
-        for rel in &files {
-            let to = dest.join(rel);
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(io(parent))?;
-            }
-            fs::copy(src.join(rel), &to).map_err(io(&to))?;
-        }
-        let text = fs::read_to_string(&main).unwrap_or_default();
-        let manifest = Manifest {
-            name: name.clone(),
-            description: String::new(),
-            main: relative(&main, src),
-            engine: Some(engine_for(&text)),
-            source: None,
-        };
-        write_manifest(&dest, &manifest)?;
-        describe(&dest, false).ok_or_else(|| TemplateError::NoMain(name.clone()))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&dest);
-    }
-    result
+    let draft = Draft::from_folder(src)?;
+    draft.import(&draft.mains[0], name.unwrap_or(&draft.name), user)
 }
 
-/// Import a `.zip` (a template exported by BiWrite, or any LaTeX project).
-pub fn import_zip(archive: &Path, user: &Path) -> Result<Template, TemplateError> {
-    let name = archive
-        .file_stem()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Template".into());
-    fs::create_dir_all(user).map_err(io(user))?;
-    let staging = unique_dir(user, ".import")?;
-    let result = (|| {
-        extract(archive, &staging)?;
-        // A single top folder holds the project.
-        let mut top: Vec<PathBuf> = fs::read_dir(&staging)
-            .map_err(io(&staging))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| !n.to_string_lossy().starts_with('.') && n != "__MACOSX")
-            })
-            .collect();
-        let root = if top.len() == 1 && top[0].is_dir() {
-            top.remove(0)
-        } else {
-            staging.clone()
-        };
-        let manifest = read_manifest(&root);
-        let mut t = import_folder(
-            &root,
-            user,
-            Some(manifest.as_ref().map_or(name.as_str(), |m| m.name.as_str())),
-        )?;
-        if let Some(m) = manifest {
-            // Keep the exported description and engine.
-            let dest = user.join(&t.id);
-            let main = if dest.join(&m.main).is_file() {
-                m.main
-            } else {
-                t.manifest.main.clone()
-            };
-            t.manifest = Manifest { main, ..m };
-            write_manifest(&dest, &t.manifest)?;
-        }
-        Ok(t)
-    })();
-    let _ = fs::remove_dir_all(&staging);
-    result
+/// Import an archive with its suggested name and its likeliest main file.
+pub fn import_archive(archive: &Path, user: &Path) -> Result<Template, TemplateError> {
+    let draft = Draft::from_archive(archive, &std::env::temp_dir())?;
+    draft.import(&draft.mains[0], &draft.name, user)
 }
 
 /// Zip a project folder as a template (with a manifest naming `main`).
 /// Returns the number of files written.
 pub fn export_zip(dir: &Path, main: &Path, dest: &Path) -> Result<usize, TemplateError> {
-    let files = project_files(dir, Some(main))?;
+    let files = template_files(dir, main)?;
     let name = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -364,7 +537,10 @@ pub fn export_zip(dir: &Path, main: &Path, dest: &Path) -> Result<usize, Templat
         name: name.clone(),
         description: String::new(),
         main: relative(main, dir),
-        engine: Some(engine_for(&fs::read_to_string(main).unwrap_or_default())),
+        engine: Some(project_engine(
+            main,
+            &fs::read_to_string(main).unwrap_or_default(),
+        )),
         source: None,
     };
     let tmp = dest.with_extension("zip.biwrite-tmp");
@@ -374,7 +550,7 @@ pub fn export_zip(dir: &Path, main: &Path, dest: &Path) -> Result<usize, Templat
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         let prefix = slug(&name);
-        let zip_err = |e: zip::result::ZipError| TemplateError::Zip(e.to_string());
+        let zip_err = |e: zip::result::ZipError| TemplateError::Archive(e.to_string());
         zip.start_file(format!("{prefix}/{MANIFEST}"), options)
             .map_err(zip_err)?;
         let json = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
@@ -406,49 +582,6 @@ pub fn delete(builtin: &Path, user: &Path, id: &str) -> Result<(), TemplateError
         return Err(TemplateError::Builtin);
     }
     fs::remove_dir_all(&dir).map_err(io(&dir))
-}
-
-/// Unpack `archive` into `dest`, refusing entries that would land outside
-/// it and archives over the size limits.
-fn extract(archive: &Path, dest: &Path) -> Result<(), TemplateError> {
-    let file = fs::File::open(archive).map_err(io(archive))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| TemplateError::Zip(e.to_string()))?;
-    if zip.len() > MAX_FILES * 2 {
-        return Err(TemplateError::TooLarge);
-    }
-    let mut total = 0u64;
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| TemplateError::Zip(e.to_string()))?;
-        let Some(rel) = entry.enclosed_name() else {
-            return Err(TemplateError::Zip(format!(
-                "unsafe path {}",
-                entry.name().unwrap_or_default()
-            )));
-        };
-        let to = dest.join(rel);
-        if entry.is_dir() {
-            fs::create_dir_all(&to).map_err(io(&to))?;
-            continue;
-        }
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(io(parent))?;
-        }
-        let mut bytes = Vec::new();
-        // Read one byte past the remaining budget to detect oversized entries.
-        let budget = MAX_BYTES.saturating_sub(total) + 1;
-        (&mut entry)
-            .take(budget)
-            .read_to_end(&mut bytes)
-            .map_err(|e| TemplateError::Zip(e.to_string()))?;
-        total += bytes.len() as u64;
-        if total > MAX_BYTES {
-            return Err(TemplateError::TooLarge);
-        }
-        fs::write(&to, &bytes).map_err(io(&to))?;
-    }
-    Ok(())
 }
 
 fn write_manifest(dir: &Path, m: &Manifest) -> Result<(), TemplateError> {
@@ -582,7 +715,7 @@ mod tests {
             export_zip(&src, &src.join("paper.tex"), &zip_path).unwrap(),
             3
         );
-        let again = import_zip(&zip_path, &user).unwrap();
+        let again = import_archive(&zip_path, &user).unwrap();
         assert_eq!(again.id, "my-paper-2");
         assert_eq!(again.manifest.name, "My Paper");
         assert_eq!(list(&builtin, &user).len(), 2);
@@ -620,10 +753,200 @@ mod tests {
             zip.finish().unwrap();
         }
         assert!(matches!(
-            import_zip(&zip_path, &root.join("user")),
-            Err(TemplateError::Zip(_))
+            import_archive(&zip_path, &root.join("user")),
+            Err(TemplateError::Archive(_))
         ));
         assert!(!root.join("escape.tex").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn zip_of(path: &Path, files: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, text) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    const PAPER: &str = "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n";
+
+    /// A publisher's package with the papers in folders of their own (as
+    /// AAAI 2026 had). The author picks one and gets that folder.
+    #[test]
+    fn a_package_with_several_papers_offers_each() {
+        let root = temp("several");
+        let zip = root.join("Author_Kit.zip");
+        zip_of(
+            &zip,
+            &[
+                ("Kit/Checklist/Checklist.tex", &PAPER.repeat(9)),
+                ("Kit/Submission/paper-2026.tex", &PAPER.repeat(3)),
+                ("Kit/Submission/kit.sty", ""),
+                ("Kit/Camera/camera-2026.tex", PAPER),
+                ("Kit/Camera/kit.sty", ""),
+                ("Kit/Camera/camera-2026.pdf", "%PDF output"),
+                ("Kit/Camera/plot.pdf", "%PDF figure"),
+                ("__MACOSX/Kit/._x.tex", PAPER),
+            ],
+        );
+        let draft = Draft::from_archive(&zip, &root.join("temp")).unwrap();
+        assert_eq!(draft.name, "Author Kit");
+        assert_eq!(
+            draft.mains,
+            [
+                "Submission/paper-2026.tex",
+                "Camera/camera-2026.tex",
+                "Checklist/Checklist.tex"
+            ]
+        );
+        let user = root.join("user");
+        let t = draft
+            .import("Camera/camera-2026.tex", " My venue ", &user)
+            .unwrap();
+        assert_eq!(
+            (t.manifest.name.as_str(), t.id.as_str()),
+            ("My venue", "my-venue")
+        );
+        assert_eq!((t.manifest.main.as_str(), t.files), ("camera-2026.tex", 3));
+        assert!(user.join("my-venue/plot.pdf").is_file());
+        assert!(!user.join("my-venue/camera-2026.pdf").exists());
+        assert!(matches!(
+            draft.import("Camera/other.tex", "", &user),
+            Err(TemplateError::Unknown(_))
+        ));
+        drop(draft);
+        assert_eq!(fs::read_dir(root.join("temp")).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A main file in a folder below keeps the whole project when it names
+    /// files outside that folder.
+    #[test]
+    fn a_main_file_that_reads_from_above_keeps_the_project() {
+        let root = temp("above");
+        let src = root.join("project");
+        fs::create_dir_all(src.join("tex")).unwrap();
+        fs::write(src.join("refs.bib"), "@misc{a}").unwrap();
+        fs::write(
+            src.join("tex/main.tex"),
+            PAPER.replace("Hi", "\\bibliography{../refs}"),
+        )
+        .unwrap();
+        let user = root.join("user");
+        let t = import_folder(&src, &user, None).unwrap();
+        assert_eq!((t.manifest.main.as_str(), t.files), ("tex/main.tex", 2));
+        let main = instantiate(&user.join(&t.id), &root.join("new")).unwrap();
+        assert_eq!(main, root.join("new").join("tex/main.tex"));
+        assert!(root.join("new/refs.bib").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What the build needs comes along, the `.bbl` of an arXiv source and
+    /// the engine and paths set in a `.latexmkrc`.
+    #[test]
+    fn a_new_paper_gets_what_its_build_needs() {
+        let root = temp("needs");
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("ms.tex"), PAPER).unwrap();
+        fs::write(src.join("ms.bbl"), "\\begin{thebibliography}{1}").unwrap();
+        fs::write(src.join("ms.aux"), "").unwrap();
+        fs::write(src.join(".latexmkrc"), "$pdf_mode = 5;\n").unwrap();
+        let user = root.join("user");
+        let t = import_folder(&src, &user, None).unwrap();
+        assert_eq!(t.manifest.engine, Some(Engine::Xelatex));
+        assert_eq!(t.files, 3);
+        instantiate(&user.join(&t.id), &root.join("new")).unwrap();
+        for (file, there) in [("ms.bbl", true), (".latexmkrc", true), ("ms.aux", false)] {
+            assert_eq!(root.join("new").join(file).exists(), there, "{file}");
+        }
+        // With a `.bib` the build makes the `.bbl` again.
+        fs::write(src.join("refs.bib"), "@misc{a}").unwrap();
+        let t = import_folder(&src, &user, None).unwrap();
+        assert_eq!(t.files, 3);
+        assert!(!user.join(&t.id).join("ms.bbl").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_imported_says_why() {
+        let root = temp("why");
+        let user = root.join("user");
+        let of = |e: Result<Template, TemplateError>| e.unwrap_err();
+        fs::write(root.join("a.zip"), "not a zip").unwrap();
+        assert_eq!(
+            of(import_archive(&root.join("a.zip"), &user)).code(),
+            "archive"
+        );
+        zip_of(&root.join("class.zip"), &[("x/x.cls", ""), ("x/x.dtx", "")]);
+        let e = of(import_archive(&root.join("class.zip"), &user));
+        assert_eq!(e.code(), "noMain");
+        assert!(e.to_string().starts_with("class.zip "), "{e}");
+        let src = root.join("gbk");
+        fs::create_dir_all(&src).unwrap();
+        let (gbk, _, _) = encoding_rs::GBK.encode("\\documentclass{ctexart}\\begin{document}中文");
+        fs::write(src.join("论文.tex"), gbk).unwrap();
+        let e = of(import_folder(&src, &user, None));
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            ("notUtf8", "论文.tex is not UTF-8 text")
+        );
+        assert_eq!(list(&root.join("none"), &user).len(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Formats other than `.zip`, with names in Chinese.
+    #[test]
+    fn other_archives_can_be_imported() {
+        let root = temp("tar");
+        let archives: [(&str, &[u8]); 5] = [
+            ("gnu.tar.gz", include_bytes!("../tests/archives/gnu.tar.gz")),
+            ("pax.tar.gz", include_bytes!("../tests/archives/pax.tar.gz")),
+            (
+                "pax.tar.bz2",
+                include_bytes!("../tests/archives/pax.tar.bz2"),
+            ),
+            ("pax.tar.xz", include_bytes!("../tests/archives/pax.tar.xz")),
+            ("seven.7z", include_bytes!("../tests/archives/seven.7z")),
+        ];
+        for (name, bytes) in archives {
+            fs::write(root.join(name), bytes).unwrap();
+            let t = import_archive(&root.join(name), &root.join("user"))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                (t.manifest.main.as_str(), t.files),
+                ("main.tex", 2),
+                "{name}"
+            );
+            let figure = root.join("user").join(&t.id).join("图/结果.pdf");
+            assert!(figure.is_file(), "{name}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every archive in the folder `BIWRITE_ARCHIVES` names (packages of
+    /// publishers, downloaded by hand) can be imported and used.
+    #[test]
+    #[ignore = "needs downloaded archives"]
+    fn downloaded_archives_can_be_imported() {
+        let root = temp("downloaded");
+        let from = std::env::var_os("BIWRITE_ARCHIVES").expect("BIWRITE_ARCHIVES");
+        for e in fs::read_dir(from).unwrap() {
+            let path = e.unwrap().path();
+            let draft = Draft::from_archive(&path, &root.join("temp")).unwrap();
+            let t = draft
+                .import(&draft.mains[0], &draft.name, &root.join("user"))
+                .unwrap();
+            let paper = root.join("papers").join(&t.id);
+            assert!(
+                instantiate(&root.join("user").join(&t.id), &paper)
+                    .unwrap()
+                    .is_file()
+            );
+            println!("{}: {} files, {:?}", path.display(), t.files, draft.mains);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -60,7 +60,7 @@ BiWrite 是一个中英双语的论文写作编辑器。左侧编写正文，右
 \item[{\hyperref[sec:pair]{导入已有中文译文}}] 与 \texttt{paper\_zh.tex} 或 \texttt{sections\_zh/} 逐段配对。改任何一侧，另一侧文件中对应的段落原位更新，其余内容不变。
 \item[{\hyperref[sec:assist]{写作助手}}] 润色（写上要求就按要求修改）、提问、参照已有论文仿写、生成图表（LaTeX 代码、PDF 图或可编辑的 PPT 图，可以临摹一张图或仿照它的风格）、语法修复、按译文改原文。参照论文可以直接添加文件或从素材文件夹选取，生成的图表缺少宏包时自动补上，LaTeX 论文中\ui{采纳}先编译检查再写入。任务在后台运行，结果由你决定是否采纳。
 \item[{\hyperref[sec:materials]{我的素材}}] 与 research-builder 的 \texttt{materials/} 分类相同的文件夹。你的论文给出仿写的文风，你的论文和图可以作为参照样例，你的图标用在 PPT 图里。
-\item[{\hyperref[sec:templates]{论文模板}}] 内置 VLDB、ICLR 2027 和 IEEE TII 模板，可以导入自己的项目作为模板，也可以导出当前项目。
+\item[{\hyperref[sec:templates]{论文模板}}] 内置 ICLR 2027、ICML 2027、VLDB、VLDBJ、IEEE TKDE 和 IEEE TII 模板，可以导入官方模板包或自己的项目作为模板，也可以导出当前项目。
 \item[{\hyperref[sec:provider]{多种接口与号池}}] 支持 OpenAI 兼容接口、OpenAI Responses 接口和 Anthropic 接口。一个接口可以挂多个密钥，均匀分配请求，限流时自动换号重试，也可以原位换上新密钥。
 \item[{\hyperref[sec:log]{请求日志}与\hyperref[sec:update]{版本更新}}] 日志记录每次请求的模型、推理强度和服务等级。软件内可以安装 GitHub 上发布的任意版本。
 \item[{\hyperref[sec:tray]{关闭到托盘}}] 关闭窗口后 BiWrite 留在菜单栏或任务栏通知区域，文档和翻译进度都保留，点图标即可回到窗口。
@@ -274,10 +274,10 @@ LaTeX 文件可以直接用\ui{打开}。也可以点\ui{新建}（\fig{l-files}
 \label{sec:templates}
 点\ui{新建}打开\ui{论文与模板}窗口（\fig{l-templates}）。
 \begin{itemize}
-\item 内置模板有 VLDB（PVLDB 第 20 卷，2027 年）、ICLR 2027 和 IEEE TII。前两个使用官方模板文件，TII 附带一个简短的论文骨架。
+\item 内置模板有 ICLR 2027、ICML 2027、VLDB（PVLDB 第 20 卷，2027 年）、VLDBJ、IEEE TKDE 和 IEEE TII。前五个使用官方模板文件，TII 附带一个简短的论文骨架。
 \item ①\ui{用此模板新建…}：为新论文起一个文件夹名，软件复制模板并打开主文件，切到 PDF 页签即可编译。
 \item ②\ui{打开 LaTeX 文件夹…}：打开已有的论文项目。
-\item ③\ui{导入文件夹…}和\ui{导入 .zip…}：把已有的论文项目保存为自己的模板，显示在\ui{我的模板}中。
+\item ③\ui{导入文件夹…}和\ui{导入压缩包…}：把官方模板包或已有的论文项目保存为自己的模板，显示在\ui{我的模板}中。选好后可以修改\ui{模板名称}，并在\ui{主文件}中选择新建论文时打开哪个 \texttt{.tex}。\ui{我的模板}旁边的\ui{导入示例}以 AAAI 2027 官方模板为例说明每一步。
 \item ④\ui{导出当前项目…}：把当前论文项目打包成 zip，附带模板描述文件，可以发给他人导入。
 \end{itemize}
 

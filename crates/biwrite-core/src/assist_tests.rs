@@ -519,6 +519,18 @@ fn figures_are_told_which_packages_the_document_loads() {
         p.user
             .contains("never colours of the document class or its style files")
     );
+    assert!(!p.user.contains("\\subfloat"));
+    // The document has subfig: its command, not the environment of a package
+    // that cannot be loaded beside it.
+    let subfig = vec!["graphicx".to_owned(), "subfig".to_owned()];
+    let p = build(
+        &Request {
+            packages: Some(&subfig),
+            ..req.clone()
+        },
+        &skill(),
+    );
+    assert!(p.user.contains("Sub-figures use \\subfloat"));
     // Unknown packages: the old wording.
     let p = build(
         &Request {

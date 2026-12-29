@@ -4,6 +4,7 @@
 //! a compilable document. No Tauri dependency, so all of it is testable
 //! with `cargo test`.
 
+mod archive;
 pub mod bundle;
 pub mod cjk;
 pub mod compile;
@@ -30,5 +31,5 @@ pub use project::{
     tex_files,
 };
 pub use synctex::{PdfBox, SourcePoint, SyncError};
-pub use templates::{Manifest, Template, TemplateError};
+pub use templates::{Draft, Manifest, Template, TemplateError};
 pub use toolchain::{Toolchain, detect, find_bin};
