@@ -118,10 +118,13 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 
 用工具栏最左边的按钮或 `⌘⇧E`（Ctrl+Shift+E）打开左侧栏。
 
-* **文件**：点 `.tex` 文件即在编辑器中打开，点图片等其他文件则在访达或资源管理器中显示它的位置。
+* **文件**：点 `.tex` 文件即在编辑器中打开，点图片则查看图片，点其他文件则在访达或资源管理器中显示它的位置。
 * **只看论文**：默认勾选，隐藏备份、草稿文件夹、编译生成的 PDF 和无关文件，论文引用到的文件始终显示。鼠标移到文件夹上，点右侧的眼睛图标可以手动隐藏它，取消勾选后可以恢复。标题栏的文件下拉框列出同样的 `.tex` 文件。隐藏只影响显示，不改动磁盘上的文件。
 * **大纲**：「章节」按阅读顺序列出主文件和它引入的各个文件的标题，「图表」列出全文的图和表。点其中一项，编辑器打开它所在的文件并跳到对应位置。大纲随输入更新，并标出光标所在的一节。
+* **查看图和表**：点「图表」中的一项，或者点文件树里的图片，图或表会在单独的窗口中打开。这个窗口保持在主窗口上方，主窗口可以继续编辑。再点另一项时使用同一个窗口，点图钉固定后，下一项另开窗口，可以同时对照几张。单张图片直接显示图片文件，表格、TikZ 图和由多张图片组成的图取自编译好的 PDF，没有编译过时先编译。按住 `⌘`（Windows 为 `Ctrl`）滚动可以缩放。点右上角的「放回主窗口」，或者在**设置**中取消「点击图和表时弹出窗口」，之后在主窗口右侧显示。按住 `⌘` 或 `Ctrl` 点文件树里的图片，在文件夹中显示它。
 * Markdown 文件没有文件树，大纲显示它的各级标题。
+
+![点大纲中的表格，表格在单独的窗口中打开](docs/images/zh/exhibit.jpg)
 
 左侧栏的宽度和上下两部分的高度可以拖动，双击分隔线恢复默认。
 
@@ -433,7 +436,8 @@ computer, a file exported from it can be chosen instead.
 The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
 
 * **Files.** A click on a `.tex` file opens it in the editor. A click on a
-  picture or another file shows it in Finder or Explorer.
+  picture shows it, and a click on another file shows its place in Finder or
+  Explorer.
 * **Paper only** is on by default. It hides backups, draft folders, compiled
   PDFs and unrelated files, and always shows the files the paper uses. The
   eye button on a folder hides it by hand, and with the box cleared the same
@@ -444,6 +448,19 @@ The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
   whole paper. A click opens the file and goes to the place. The outline
   follows your typing and marks the section with the cursor.
 * A Markdown file has no file tree, and the outline shows its headings.
+
+![A click on a table of the outline opens it in a window of its own](docs/images/en/exhibit.jpg)
+* **Figures and tables.** A click on one in *Figures*, or on a picture in the
+  file tree, opens it in a window of its own. The window stays above the main
+  one, where you can go on editing. The next one you click uses the same
+  window, and with the pin on it opens in another, so that several can be
+  compared. A single picture is shown from its file. A table, a TikZ drawing
+  or a figure of several pictures is shown as the built PDF has it, and the
+  PDF is built first when there is none. Scroll with `⌘` (`Ctrl` on Windows)
+  to zoom. *Show in the main window*, or clearing *Open figures and tables in
+  a window of their own* in **Settings**, shows them in the right part of the
+  main window instead. A click with `⌘` or `Ctrl` on a picture in the file
+  tree shows it in its folder.
 
 The sidebar's width and the height of its two parts can be dragged, and a
 double click on a divider restores the default.

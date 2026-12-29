@@ -6,6 +6,7 @@ mod clipboard;
 mod commands;
 mod disk_commands;
 mod error;
+mod exhibit;
 mod figure_scene;
 mod figures;
 mod files;
@@ -82,7 +83,9 @@ pub fn run() {
     // First, so even failures before setup (e.g. no WebView2) are reported.
     logging::init();
     // Files the system sends before setup wait here.
-    let builder = tauri::Builder::default().manage(windows::Pending::default());
+    let builder = tauri::Builder::default()
+        .manage(windows::Pending::default())
+        .manage(exhibit::Exhibits::default());
     // First, so a second launch goes no further than handing over: its
     // files (Explorer's Open with) open in windows, else the running BiWrite
     // is shown.
@@ -337,6 +340,14 @@ pub fn run() {
             latex_commands::latex_export_template,
             latex_commands::latex_delete_template,
             latex_commands::latex_reveal_templates,
+            exhibit::exhibit_show,
+            exhibit::exhibit_get,
+            exhibit::exhibit_data,
+            exhibit::exhibit_reveal,
+            exhibit::exhibit_pin,
+            exhibit::exhibit_pop,
+            exhibit::exhibit_dock,
+            exhibit::exhibit_close,
             pairing::import_mirror,
             pairing::save_translation,
             pairing::close_mirror,
@@ -443,6 +454,13 @@ fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     let Some(state) = window.try_state::<Arc<AppState>>() else {
         return;
     };
+    // A figure's window has no document: it just closes.
+    if exhibit::is_viewer(window.label()) {
+        if matches!(event, WindowEvent::Destroyed) {
+            exhibit::closed(window.app_handle(), window.label());
+        }
+        return;
+    }
     let api = match event {
         WindowEvent::CloseRequested { api, .. } => api,
         WindowEvent::Focused(true) => {
@@ -450,6 +468,7 @@ fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
             return;
         }
         WindowEvent::Destroyed => {
+            exhibit::closed(window.app_handle(), window.label());
             if let Some(doc) = state.forget(window.label()) {
                 doc.shut_down();
             }
@@ -471,6 +490,7 @@ fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 fn close_requested<R: Runtime>(window: &Window<R>, to_tray: bool, prevent: impl FnOnce()) {
     if to_tray {
         prevent();
+        exhibit::close_windows_of(window.app_handle(), window.label());
         tray::hide_window(window);
         return;
     }

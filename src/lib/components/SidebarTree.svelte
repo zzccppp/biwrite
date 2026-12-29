@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { isPicture } from "../exhibit";
   import { ancestors, type FileNode } from "../fileTree";
   import { t } from "../i18n.svelte";
   import type { OutlineEntry } from "../outline";
@@ -20,7 +21,8 @@
     hidden?: string[];
     closed: boolean;
     onhide?: (path: string) => void;
-    onactivate: (node: Node) => void;
+    /** `plain`: without the ⌘ or Ctrl key, which shows a picture in its folder. */
+    onactivate: (node: Node, plain: boolean) => void;
   }
 
   let { nodes, label, selected, main, hidden = [], closed, onhide, onactivate }: Props = $props();
@@ -87,9 +89,9 @@
     toggled = next;
   }
 
-  function activate(node: Node): void {
+  function activate(node: Node, event: MouseEvent | KeyboardEvent): void {
     if (node.kind === "folder") toggle(node.id);
-    else onactivate(node);
+    else onactivate(node, !(event.metaKey || event.ctrlKey));
   }
 
   function key(event: KeyboardEvent, index: number): void {
@@ -110,7 +112,7 @@
         break;
       case "Enter":
       case " ":
-        if (!event.repeat) activate(node);
+        if (!event.repeat) activate(node, event);
         break;
       case "Delete":
       case "Backspace":
@@ -128,7 +130,7 @@
       const title = node.description && node.description !== node.title ? node.title + "\n" + node.description : node.title;
       return node.file && node.kind !== "include" ? title + "\n" + node.file : title;
     }
-    return node.kind === "file" ? t("sidebar.reveal", { file: node.id }) : node.id;
+    return node.kind === "file" ? t(isPicture(node.id) ? "sidebar.show" : "sidebar.reveal", { file: node.id }) : node.id;
   }
 
   const icons = {
@@ -157,7 +159,7 @@
       onclick={event => {
         event.currentTarget.focus({ preventScroll: true });
         if (expanded !== undefined && (event.target as Element).closest(".arrow")) toggle(node.id);
-        else activate(node);
+        else activate(node, event);
       }}
     >
       <span class="arrow" class:expanded aria-hidden="true">

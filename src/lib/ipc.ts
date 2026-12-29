@@ -5,6 +5,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { Exhibit, ExhibitAsk } from "./exhibit";
 import type { GlossaryQuestion } from "./glossaryClose";
 import type {
   Effort,
@@ -340,6 +341,22 @@ export const latexIpc = {
   revealTemplates: () => invoke<void>("latex_reveal_templates"),
 };
 
+/** A figure or table shown on its own (see exhibit.ts). */
+export const exhibitIpc = {
+  /** In a window of its own (`popout`), else `here`, in the window that asks. */
+  show: (ask: ExhibitAsk, popout: boolean, text: string, document: number) =>
+    invoke<{ here: Exhibit | null; needsPdf: boolean }>("exhibit_show", { ask, popout, text, document }),
+  /** What this window shows. */
+  get: () => invoke<Exhibit | null>("exhibit_get"),
+  data: (id: number, part: number) => invoke<ArrayBuffer>("exhibit_data", { id, part }),
+  reveal: (id: number, part: number) => invoke<void>("exhibit_reveal", { id, part }),
+  pin: (on: boolean) => invoke<void>("exhibit_pin", { on }),
+  pop: () => invoke<void>("exhibit_pop"),
+  dock: () => invoke<void>("exhibit_dock"),
+  closeWindow: () => invoke<void>("exhibit_close"),
+  onChanged: (changed: () => void) => getCurrentWebviewWindow().listen("exhibit-changed", changed),
+};
+
 /** The open document's pair: a file in the other language kept in step. */
 export const pairIpc = {
   /** Pair with a file the user picks (its paragraphs become the translations). */
@@ -382,6 +399,8 @@ export interface EngineEvents {
   onSettings(): void;
   /** A file the system opened went into this (empty) window. */
   onOpened(view: SessionView): void;
+  /** A figure or table is back from its own window. */
+  onDocked(): void;
 }
 
 export async function subscribe(handlers: EngineEvents): Promise<UnlistenFn> {
@@ -401,6 +420,7 @@ export async function subscribe(handlers: EngineEvents): Promise<UnlistenFn> {
       if (e.payload !== win.label) handlers.onSettings();
     }),
     win.listen<SessionView>("document-opened", (e) => handlers.onOpened(e.payload)),
+    win.listen("exhibit-docked", () => handlers.onDocked()),
   ]);
   return () => unlisten.forEach((fn) => fn());
 }

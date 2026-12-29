@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { MAX_FONT_DELTA, MIN_FONT_DELTA, isMacPlatform } from "../fontSize";
   import { count, language, t } from "../i18n.svelte";
+  import { opensWindow, setOpensWindow } from "../exhibit";
   import { ccauth, errorMessage, settingsIpc } from "../ipc";
   import type { LatexStore } from "../latex.svelte";
   import type { Preset, ProviderView, SettingsView, SkillInfo } from "../types";
@@ -223,6 +224,10 @@
         <span>{t("settings.closeToTray")}</span>
       </label>
       <p class="explain">{t("settings.closeToTrayHint")}</p>
+      <label class="check">
+        <input type="checkbox" checked={opensWindow()} onchange={(e) => setOpensWindow(e.currentTarget.checked)} />
+        <span>{t("settings.exhibitWindow")}</span>
+      </label>
       <label class="check">
         <input
           type="checkbox"

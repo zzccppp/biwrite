@@ -121,7 +121,7 @@ fn stays_inside(name: &str) -> bool {
 
 /// The folders TeX looks in for pictures: the one it runs in, then those
 /// `\graphicspath` names.
-fn folders(dir: &Path, root_text: &str) -> Vec<PathBuf> {
+pub(crate) fn folders(dir: &Path, root_text: &str) -> Vec<PathBuf> {
     let mut out = vec![dir.to_path_buf()];
     if let Some(at) = root_text.find("\\graphicspath{") {
         let mut rest = &root_text[at + "\\graphicspath{".len()..];

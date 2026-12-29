@@ -374,8 +374,16 @@ line, `$$…$$ text` on one line (the line is skipped as math), and
   and reads included text with `latex_sources` while the outline is open.
   TypeScript combines the saved sources with the live CodeMirror document
   to list sections, figures and tables in reading order. The file tree
-  uses `latex_open` for TeX and `latex_reveal_file` for other files.
+  uses `latex_open` for TeX, `exhibit_show` for pictures and
+  `latex_reveal_file` for other files.
   Layout and per-project folder visibility stay in local storage.
+* A figure or table (`exhibit.rs`) is a picture file, or regions of the
+  built PDF. SyncTeX is asked about the lines of the environment that set
+  something, since lines without output snap to the text around them, and
+  the boxes are joined page by page. It is shown in a viewer window
+  (`view-N`), which has no document and mounts `ExhibitWindow` instead of
+  `App`, or in the document's window by the same `ExhibitFrame`. A viewer
+  belongs to the window that opened it and closes with it.
 
 * `Session` (Svelte runes) holds the layout (render order and kinds) and a
   `SvelteMap` of states keyed by ID. Blocks are keyed by ID, so surviving

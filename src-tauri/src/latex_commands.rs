@@ -104,6 +104,17 @@ impl PartCopy {
             .find(|(_, part)| *part <= line)
             .map_or(line, |(copy, _)| *copy)
     }
+
+    /// The line of the copy for `line` of the part inside its paragraph
+    /// (a table keeps its lines when it is translated).
+    fn copy_line_inside(&self, line: usize) -> usize {
+        let Some(at) = self.lines.iter().rposition(|(_, part)| *part <= line) else {
+            return line;
+        };
+        let (copy, part) = self.lines[at];
+        let end = self.lines.get(at + 1).map_or(usize::MAX, |(next, _)| *next);
+        (copy + (line - part)).min(end.saturating_sub(1).max(copy))
+    }
 }
 
 /// A copy of the paired file in the `.biwrite` folder, with the current
@@ -607,7 +618,7 @@ pub async fn latex_files(
 }
 
 /// Resolve a relative path under the canonical project directory.
-fn project_file(dir: &Path, file: &str, tex_only: bool) -> CommandResult<PathBuf> {
+pub(crate) fn project_file(dir: &Path, file: &str, tex_only: bool) -> CommandResult<PathBuf> {
     let rel = Path::new(file);
     if rel
         .components()
@@ -2752,6 +2763,71 @@ pub async fn latex_forward(
     latex::synctex::forward(&tc, &pdf, &input, line as u32, 0)
         .await
         .map_err(|e| fail(e.to_string()))
+}
+
+/// The PDF of the edited language, and the boxes it has for each of the
+/// lines at `offsets` (bytes) of `text`: of the project's file at `path`, as
+/// in the editor (`here`) or as saved. `None`: there is no such PDF now.
+pub(crate) async fn typeset(
+    state: &Document,
+    path: &Path,
+    here: bool,
+    text: &str,
+    offsets: &[usize],
+) -> CommandResult<Option<(PathBuf, Vec<Vec<PdfBox>>)>> {
+    let lang = source_lang(state.engine.direction());
+    if !build_is_current(state, lang) {
+        return Ok(None);
+    }
+    let place = {
+        let builds = state.latex.builds();
+        builds.get(&lang).and_then(|build| {
+            let pdf = build.pdf.clone()?;
+            let line = |at: usize| line_of(text, at) + 1;
+            let offsets = offsets.iter().copied();
+            let (input, lines): (PathBuf, Vec<usize>) =
+                if build.doc_path == path && build.direction == state.engine.direction() {
+                    let lines = offsets.filter_map(|at| build.basis.to_compiled(text, at));
+                    (build.doc_file.clone(), lines.collect())
+                } else if let Some(part) = build.parts.iter().find(|c| c.file == path) {
+                    let lines = offsets.map(|at| part.copy_line_inside(line(at)));
+                    (part.copy.clone(), lines.collect())
+                } else {
+                    // As saved when it was built.
+                    let saved = here.then(|| state.file().file.text().to_owned());
+                    let lines = offsets.map(|at| match &saved {
+                        Some(saved) => map_line(text, saved, line(at)),
+                        None => line(at),
+                    });
+                    (path.to_path_buf(), lines.collect())
+                };
+            Some((pdf, input, lines))
+        })
+    };
+    let Some((pdf, input, lines)) = place else {
+        return Ok(None);
+    };
+    let tc = require_toolchain(state).await?;
+    let mut boxes = Vec::with_capacity(lines.len());
+    // A few at a time: each is a process of its own.
+    for some in lines.chunks(6) {
+        let asked: Vec<_> = some
+            .iter()
+            .map(|&line| {
+                let (tc, pdf, input) = (tc.clone(), pdf.clone(), input.clone());
+                tokio::spawn(async move {
+                    latex::synctex::forward(&tc, &pdf, &input, line as u32, 0).await
+                })
+            })
+            .collect();
+        for answer in asked {
+            let found = answer
+                .await
+                .map_err(|e| CommandError::Task(e.to_string()))?;
+            boxes.push(found.map_err(|e| fail(e.to_string()))?);
+        }
+    }
+    Ok(Some((pdf, boxes)))
 }
 
 /// The sentence at `line` (1-based) of a freshly opened file that matches

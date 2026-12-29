@@ -17,11 +17,13 @@
     uniqueIndex,
   } from "./lib/assist.svelte";
   import AssistPanel from "./lib/components/AssistPanel.svelte";
+  import ExhibitFrame from "./lib/components/ExhibitFrame.svelte";
   import GlossaryPanel from "./lib/components/GlossaryPanel.svelte";
   import LogPanel from "./lib/components/LogPanel.svelte";
   import PdfPane from "./lib/components/PdfPane.svelte";
   import SettingsPanel from "./lib/components/SettingsPanel.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
+  import { opensWindow, setOpensWindow, type Exhibit, type ExhibitAsk } from "./lib/exhibit";
   import { readSidebar, resolveInclude, saveSidebar } from "./lib/fileTree";
   import Splitter from "./lib/components/Splitter.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
@@ -34,6 +36,7 @@
   import {
     assistIpc,
     errorMessage,
+    exhibitIpc,
     ipc,
     isChangedOnDisk,
     isStalePdf,
@@ -1933,6 +1936,51 @@
     }
   }
 
+  /** The figure or table shown above the right pane (not in a window of its own). */
+  let exhibit = $state.raw<Exhibit | null>(null);
+  let exhibitAsked = 0;
+  const projectFolder = $derived(latex.project?.folder);
+  $effect(() => {
+    void projectFolder;
+    // Of the paper before.
+    untrack(() => closeExhibit());
+  });
+
+  /** Show a figure or table on its own, after building the PDF if only that has it. */
+  async function showExhibit(ask: ExhibitAsk): Promise<void> {
+    const asked = ++exhibitAsked;
+    const opened = epoch;
+    const current = () => asked === exhibitAsked && opened === epoch;
+    const show = async () => {
+      await settleEdits();
+      return editor && current() ? exhibitIpc.show(ask, opensWindow(), editor.text(), session.document) : null;
+    };
+    try {
+      let shown = await show();
+      if (shown?.needsPdf && current() && compilable && latex.ready) {
+        session.flash(t("exhibit.building"));
+        await compile(session.direction === "zh-en" ? "zh" : "en");
+        shown = await show();
+      }
+      if (!shown || !current()) return;
+      if (shown.needsPdf) session.flash(t("exhibit.none"));
+      else exhibit = shown.here;
+    } catch (err) {
+      if (current()) fail(err);
+    }
+  }
+
+  function closeExhibit(): void {
+    if (!exhibit) return;
+    exhibit = null;
+    exhibitIpc.closeWindow().catch(fail);
+  }
+
+  function popExhibit(): void {
+    setOpensWindow(true);
+    exhibitIpc.pop().then(() => (exhibit = null), fail);
+  }
+
   /** Show the other PDF: built now if it never was. */
   function switchPdfLang(lang: PdfLang): void {
     latex.setLang(lang);
@@ -2866,6 +2914,7 @@
           onProjectTranslate: (view) => onProjectTranslate(view),
           onSettings: () => void refreshSettings(),
           onOpened: (view) => loadView(view),
+          onDocked: () => void exhibitIpc.get().then((shown) => (exhibit = shown), fail),
         });
         if (disposed) off();
         else unlisten = off;
@@ -2960,6 +3009,7 @@
       mode={session.mode}
       project={isLatex && compilable ? latex.project : null}
       onfile={(file, line) => openProjectFile(file, line, null, true)}
+      onexhibit={(ask) => void showExhibit(ask)}
       ongoto={gotoOutline}
       onerror={fail}
     />
@@ -2980,7 +3030,7 @@
 
     <Splitter {ratio} container={panes} onchange={setRatio} />
 
-    <div class="target" class:tabbed={isLatex}>
+    <div class="target" class:tabbed={isLatex} class:exhibited={!!exhibit}>
       {#if isLatex}
         <div class="tabs" role="tablist" aria-label={t("pane.pdf")}>
           <button
@@ -3044,6 +3094,11 @@
             </div>
           {/if}
         </div>
+      {/if}
+      {#if exhibit}
+        <section class="exhibit-host" aria-label={exhibit.title}>
+          <ExhibitFrame {exhibit} own={false} onmove={popExhibit} onclose={closeExhibit} onerror={fail} />
+        </section>
       {/if}
       <div
         class="right"
@@ -3428,12 +3483,34 @@
   .target.tabbed {
     grid-template-rows: auto minmax(0, 1fr);
   }
+  .target.exhibited {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .target.tabbed.exhibited {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  /* The room left after the last paragraph follows the shorter pane. */
+  .target.exhibited .right {
+    --tail: 45cqh;
+    container-type: size;
+  }
   .right {
     min-height: 0;
     min-width: 0;
   }
   .right.hidden {
     display: none;
+  }
+  .exhibit-host {
+    display: flex;
+    flex-direction: column;
+    height: 40vh;
+    min-height: 120px;
+    max-height: 60vh;
+    overflow: hidden;
+    resize: vertical;
+    border-bottom: 1px solid var(--rule-strong);
+    background: var(--paper-2);
   }
   .tabs {
     container-type: inline-size;

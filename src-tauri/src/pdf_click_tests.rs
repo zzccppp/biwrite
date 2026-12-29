@@ -116,7 +116,7 @@ async fn round_trip(state: &Doc, lang: Lang, needle: &str, span: &str) -> String
 
 /// Build the PDF of `lang`, which must be a complete PDF (written to its
 /// `%%EOF`).
-async fn build(state: &Doc, lang: Lang) -> BuildView {
+pub(crate) async fn build(state: &Doc, lang: Lang) -> BuildView {
     let view = latex_compile(
         state.clone(),
         lang,

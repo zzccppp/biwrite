@@ -7,6 +7,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import PAPER_FILE from "../../samples/paper.tex?raw";
 import PAPER_ZH from "../../dev/sample-zh.json";
+import type { Exhibit } from "../lib/exhibit";
 import { sentenceBounds } from "../lib/sentences";
 import type {
   BuildView,
@@ -46,6 +47,8 @@ function clone<T>(value: T): T {
 const chatDefaults = { kind: "openai_compatible", wireApi: "chat", model: "", effort: "low", serviceTier: null, keyConcurrency: null, maxRetries: null } as const;
 const PARAMS = new URLSearchParams(window.location.search);
 const LATEX = PARAMS.has("latex");
+const VIEW = PARAMS.get("view");
+let exhibitId = 0;
 /** `includes`: the sample paper also reads its appendix (and names a file
  * the project lacks, and one in a comment). */
 const PAPER = PARAMS.has("includes")
@@ -178,6 +181,10 @@ const state = {
   file: "",
   files: {} as Record<string, string>,
   revealedFiles: [] as string[],
+  exhibits: [] as { kind: string; file: string; title?: string; popout: boolean }[],
+  exhibit: null as Exhibit | null,
+  exhibitMoves: [] as string[],
+  exhibitBuilt: false,
   fileRequests: [] as { paperOnly: boolean; hidden: string[] }[],
   sourceRequests: 0,
   direction: (ZH_FILE && !WRONG ? "zh-en" : "en-zh") as "en-zh" | "zh-en",
@@ -988,6 +995,44 @@ const handlers: Record<string, (args: Args) => unknown> = {
       { file: MAIN_FILE, text: textOf(MAIN_FILE, PAPER) },
       { file: APPENDIX_FILE, text: textOf(APPENDIX_FILE, APPENDIX) },
     ] };
+  },
+  // `?view=table|image|pages`: the page of a window that shows one.
+  exhibit_show: (a) => {
+    const ask = a.ask as { kind: string; file: string; title?: string };
+    const popout = Boolean(a.popout);
+    state.exhibits.push({ ...ask, popout });
+    if (ask.kind === "float" && PARAMS.has("unbuilt") && !state.exhibitBuilt) {
+      state.exhibitBuilt = true;
+      return { here: null, needsPdf: true };
+    }
+    state.exhibit = exhibitOf(ask.kind === "file" ? (ask.file.endsWith(".pdf") ? "pages" : "image") : "table", ask.title ?? ask.file);
+    return { here: popout ? null : state.exhibit, needsPdf: false };
+  },
+  exhibit_get: () => (state.exhibit ??= VIEW ? exhibitOf(VIEW, "Few-shot node classification accuracy (%) on held-out classes.") : null),
+  exhibit_data: async () => {
+    if (state.exhibit?.parts[0].mime === "application/pdf") return (await fetch("/dev/sample.pdf")).arrayBuffer();
+    const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='420' height='260'><rect width='420' height='260' fill='#eef'/><circle cx='210' cy='130' r='90' fill='#2b4a8b'/></svg>";
+    return new TextEncoder().encode(svg).buffer;
+  },
+  exhibit_reveal: () => {
+    state.revealedFiles.push(state.exhibit?.parts[0].name ?? "");
+    return null;
+  },
+  exhibit_pin: (a) => {
+    if (state.exhibit) state.exhibit.pinned = Boolean(a.on);
+    return null;
+  },
+  exhibit_pop: () => {
+    state.exhibitMoves.push("pop");
+    return null;
+  },
+  exhibit_dock: () => {
+    state.exhibitMoves.push("dock");
+    return null;
+  },
+  exhibit_close: () => {
+    state.exhibitMoves.push("close");
+    return null;
   },
   latex_reveal_file: (a) => {
     state.revealedFiles.push(String(a.file));
@@ -1876,6 +1921,14 @@ const handlers: Record<string, (args: Args) => unknown> = {
   save_glossary: (a) => a.entries,
 };
 
+/** A figure or table as the backend finds it. */
+function exhibitOf(view: string, title: string): Exhibit {
+  const name = view === "table" ? title : `figures/layout.${view === "image" ? "png" : "pdf"}`;
+  const mime = view === "image" ? "image/svg+xml" : "application/pdf";
+  const boxes = view === "table" ? [{ page: 2, left: 135, top: 140, width: 340, height: 51 }] : [];
+  return { id: ++exhibitId, title, pinned: false, parts: [{ name, mime, boxes }] };
+}
+
 /** Install the stand-in backend. Unknown commands fail like a missing Rust command. */
 export function installMockBackend(): void {
   if (ZH_FILE) state.text = chineseText();
@@ -1884,7 +1937,7 @@ export function installMockBackend(): void {
   POOL.forEach((k, i) => (state.settings.providers[1].keyNames[k.fingerprint] = names[i]));
   if (PARAMS.has("fresh")) state.settings.providers.splice(1);
   seedRecords();
-  mockWindows("main");
+  mockWindows(VIEW ? "view-1" : "main");
   mockIPC(
     (cmd, payload) => {
       const handler = handlers[cmd];

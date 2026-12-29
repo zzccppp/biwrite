@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { ChangeDesc, Text } from "@codemirror/state";
+  import { askFor, isPicture, type ExhibitAsk } from "../exhibit";
   import { buildFileTree, readSidebar, saveHidden, saveSidebar, type FileNode } from "../fileTree";
   import { t } from "../i18n.svelte";
   import { latexIpc } from "../ipc";
@@ -17,11 +18,13 @@
     source?: Text;
     synced?: Text;
     cursor: number;
-    onfile: (file: string, line?: number) => void;
+    onfile: (file: string, line?: number) => void | Promise<void>;
+    /** Show a figure, a table or a picture on its own. */
+    onexhibit: (ask: ExhibitAsk) => void;
     ongoto: (from: number) => void;
     onerror: (error: unknown) => void;
   }
-  let { latex, project, mode, source, synced, cursor, onfile, ongoto, onerror }: Props = $props();
+  let { latex, project, mode, source, synced, cursor, onfile, onexhibit, ongoto, onerror }: Props = $props();
 
   function size(key: string, min: number, max: number, fallback: number): number {
     const n = Number(readSidebar(key));
@@ -148,11 +151,12 @@
     if (!latex.loadingProject) parsedCursor = cursor;
   });
 
-  function activate(node: FileNode | OutlineEntry): void {
+  async function activate(node: FileNode | OutlineEntry, plain = true): Promise<void> {
     if (latex.loadingProject) return;
     if (!("file" in node)) {
       if (node.id === current) return;
-      if (node.kind === "tex") onfile(node.id);
+      if (node.kind === "tex") void onfile(node.id);
+      else if (plain && isPicture(node.id)) onexhibit({ kind: "file", file: node.id });
       else if (node.kind === "file") latexIpc.revealFile(node.id).catch(onerror);
       return;
     }
@@ -162,9 +166,11 @@
       ? updatedEntry(entries, node, pending)
       : findEntry(entries, node.id);
     if (!target) return;
-    if (target.file !== current) onfile(target.file, target.kind === "include" ? 0 : target.line);
+    if (target.file !== current) await onfile(target.file, target.kind === "include" ? 0 : target.line);
     else if (target.kind === "include") return;
     else ongoto(target.from);
+    const ask = askFor(target);
+    if (ask) onexhibit(ask);
   }
 </script>
 

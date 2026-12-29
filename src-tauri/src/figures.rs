@@ -36,7 +36,7 @@ pub(crate) struct Place {
 }
 
 /// The uncommented part of each line of `text`.
-fn code(text: &str) -> String {
+pub(crate) fn code(text: &str) -> String {
     text.lines()
         .map(|l| {
             let b = l.as_bytes();
@@ -113,6 +113,19 @@ fn split(preamble: &str, file: &str) -> Option<(String, String)> {
     }
     let dir = file.rfind('/').map_or("", |i| &file[..=i]);
     Some((dir.to_owned(), dir.to_owned()))
+}
+
+/// The files `\includegraphics` names in `text`, macros of `preamble` for
+/// their folder filled in. `None` for one that cannot be told.
+pub(crate) fn pictures(preamble: &str, text: &str) -> Vec<Option<String>> {
+    graphics(&code(text))
+        .into_iter()
+        .map(|(_, file)| {
+            let (prefix, dir) = split(preamble, &file)?;
+            let name = format!("{dir}{}", &file[prefix.len()..]);
+            (!name.contains(['\\', '#'])).then_some(name)
+        })
+        .collect()
 }
 
 /// The most common of `items`, the first met on a tie.

@@ -200,7 +200,7 @@
     height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 36px 0 45vh;
+    padding: 36px 0 var(--tail, 45vh);
     background:
       linear-gradient(90deg, var(--rule) 0, var(--rule) 1px, transparent 1px) 40px 0 / 100% 100% no-repeat,
       var(--paper-2);
