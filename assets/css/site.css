@@ -511,14 +511,14 @@ main:focus {
   font-weight: 600;
 }
 
-/* Interactive 4-Tab Showcase ---------------------------------------------- */
+/* Interactive 5-Tab Showcase ---------------------------------------------- */
 .showcase {
   margin-top: clamp(32px, 4.5vw, 46px);
 }
 
 .showcase-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -1586,11 +1586,7 @@ body.dialog-open {
 /* Responsive -------------------------------------------------------------- */
 @media (max-width: 1060px) {
   .nav-links {
-    gap: 15px;
-  }
-
-  .nav-links a {
-    font-size: 13.5px;
+    display: none;
   }
 
   .hero-highlights {
@@ -1599,6 +1595,10 @@ body.dialog-open {
 
   .showcase-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .showcase-tab:last-child {
+    grid-column: 1 / -1;
   }
 
   .compare-grid {
@@ -1623,12 +1623,6 @@ body.dialog-open {
 
   .setup-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 900px) {
-  .nav-links {
-    display: none;
   }
 }
 

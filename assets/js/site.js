@@ -1,4 +1,4 @@
-/* BiWrite official site — language switch, 4-mode showcase, lightbox, copy & release sync */
+/* BiWrite official site — language switch, 5-view showcase, lightbox, copy & release sync */
 (function () {
   "use strict";
 
@@ -45,7 +45,7 @@
         srcset: "assets/screens/pdf-zh-900.webp 900w, assets/screens/pdf-zh-1700.webp 1700w",
         alt: "BiWrite 本地 LaTeX 编译预览与点击 PDF 选中源码句子界面",
         cap: "本地编译与点击定位：未保存草稿在隐藏的 .biwrite/ 缓存内直接编译；点击 PDF 任意句子自动选中左侧对应源码，并浮出快捷菜单直接润色或提问。",
-        html: "<strong>本地编译与点击定位：</strong>无需先保存磁盘文件，即可在隐藏的 <code>.biwrite/</code> 缓存目录编译预览中英文 PDF。点击 PDF 里的任意一句话即在左侧自动选中对应源码，并弹出「润色 / 提问」快捷入口；上方问题列表点击直达报错行。"
+        html: "<strong>本地编译与点击定位：</strong>无需先保存磁盘文件，即可在隐藏的 <code>.biwrite/</code> 缓存目录编译预览中英文 PDF。点击 PDF 里的任意一句话即在左侧自动选中对应源码，并弹出「润色 / 提问」快捷入口；编译有错误时，上方列出问题，点击直达报错行。"
       },
       en: {
         src: "assets/screens/pdf-en-1700.webp",
@@ -87,6 +87,23 @@
         alt: "BiWrite pairing paper.tex with an existing paper_zh.tex and editing English via its Chinese translation",
         cap: "Existing File Pairing & Edit via Translation: Automatically pairs 21/21 paragraphs with paper_zh.tex using zero API calls, while 'Via translation' updates the English paragraph with minimal edits when you rewrite the Chinese.",
         html: "<strong>Existing File Pairing &amp; Edit via Translation:</strong> Automatically aligns <code>paper.tex</code> with your existing <code>paper_zh.tex</code> (21 of 21 paragraphs paired, zero API requests). Use <em>Via translation</em> to rewrite a Chinese block directly and let the English follow with minimal edits."
+      }
+    },
+    windows: {
+      windowTitle: "paper.tex (Outline & Figure Windows) — BiWrite",
+      zh: {
+        src: "assets/screens/windows-zh-1700.webp",
+        srcset: "assets/screens/windows-zh-900.webp 900w, assets/screens/windows-zh-1700.webp 1700w",
+        alt: "BiWrite 左侧栏的项目文件与论文大纲，以及同时打开的四个图表窗口",
+        cap: "文件大纲与图表窗口：左侧栏列出项目文件和整篇论文的章节、图、表，点图或表即在单独窗口中打开，图中同时对照同一张表和同一张图的英文版与中文版。",
+        html: "<strong>文件大纲与图表窗口：</strong>左侧栏上半部分是项目文件，下半部分是整篇论文的大纲。点大纲中的图或表，它在单独的窗口中打开，主窗口可以继续编辑。图中四个窗口分别是同一张表和同一张图的英文版与中文版。"
+      },
+      en: {
+        src: "assets/screens/windows-en-1700.webp",
+        srcset: "assets/screens/windows-en-900.webp 900w, assets/screens/windows-en-1700.webp 1700w",
+        alt: "BiWrite sidebar with project files and the paper's outline, and four figure and table windows open side by side",
+        cap: "Outline & Figure Windows: The sidebar lists the project's files and the sections, figures, and tables of the whole paper. A figure or table opens in a window of its own, here one table and one figure in English and in Chinese.",
+        html: "<strong>Outline &amp; Figure Windows:</strong> The sidebar lists the files of the project above the outline of the whole paper. A click on a figure or table opens it in a window of its own while the main window stays editable. Here one table and one figure are open in English and in Chinese."
       }
     }
   };
