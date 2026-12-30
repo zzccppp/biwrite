@@ -20,6 +20,7 @@
 \newcommand{\optkey}{{\keysfont ⌥}}
 \newcommand{\shiftkey}{{\keysfont ⇧}}
 \newcommand{\swapsym}{{\keysfont ⇄}}
+\newcommand{\arr}{{\keysfont →}}
 \newcommand{\zhch}{{\cjkfont 中}}
 \newcommand{\ui}[1]{\emph{#1}}
 % Box numbers as in the screenshots.
@@ -37,8 +38,8 @@
 \setlength{\parskip}{3pt}
 
 \title{\textbf{BiWrite User Guide}}
-\author{Version 0.2.11}
-\date{October 2026}
+\author{Version 0.2.42}
+\date{December 2026}
 
 \setlength{\emergencystretch}{2em}
 \begin{document}
@@ -51,7 +52,7 @@ Writing skill research-builder \url{https://github.com/qzkinhit/research-builder
 \end{center}
 
 \begin{abstract}
-BiWrite is an editor for writing an academic paper in English and Chinese at once. You write on the left, the right pane shows the other language paragraph by paragraph, and only paragraphs you change are translated again. A LaTeX paper compiles into a PDF inside the app, unsaved edits included, and a click on a sentence in the PDF selects that sentence in the source. A writing assistant polishes, edits, answers questions, writes new paragraphs in the manner of a published paper, writes figures and repairs LaTeX errors, with the rules of the research-builder writing skill. Section~\ref{sec:flow} follows one paper from the template to submission, and the sections after it go through each feature step by step. In the screenshots, red boxes mark the buttons to use and the areas to look at, and the numbers in the text, such as \n{1}, refer to the numbers next to the boxes.
+BiWrite is an editor for writing an academic paper in English and Chinese at once. You write on the left, the right pane shows the other language paragraph by paragraph, and only paragraphs you change are translated again. A sidebar lists the files of the project and the outline of the whole paper, and the figures and tables of the paper open in windows of their own to be compared. A LaTeX paper compiles into a PDF inside the app, unsaved edits included, and a click on a sentence in the PDF selects that sentence in the source. A writing assistant with the research-builder writing skill built in polishes, edits, answers questions, writes new paragraphs in the manner of a published paper, makes figures and repairs LaTeX errors. Section~\ref{sec:flow} follows one paper from the template to submission, and the sections after it go through each feature step by step. In the screenshots, red boxes mark the buttons to use and the areas to look at, and the numbers in the text, such as \n{1}, refer to the numbers next to the boxes.
 \end{abstract}
 
 \section{Features at a glance}
@@ -60,24 +61,36 @@ Each feature name below links to its section.
 \begin{description}[leftmargin=0pt, style=nextline]
 \item[{\hyperref[sec:flow]{The writing workflow}}] Ten steps from a new paper on a template, through writing, imitating a published paper, figures, the PDF and editing the Chinese, to the Chinese version.
 \item[{\hyperref[sec:write]{Bilingual writing}}] English on the left, the Chinese paragraph by paragraph on the right, and only changed paragraphs are translated again. The swap button in the toolbar lets you edit the Chinese instead, with the English following and unchanged paragraphs kept word for word. Swapping early, paragraphs not translated yet are filled in on the left as their translations arrive.
+\item[{\hyperref[sec:whole]{Translate the whole paper}}] Every file of a paper is translated in one go, in the background. It can be stopped and resumed at any time.
+\item[{\hyperref[sec:side]{Files and outline}}] The upper half of the sidebar lists the files of the project, and the lower half the sections, figures and tables of the whole paper. A click goes to the place. The outline can be read in English or in Chinese.
+\item[{\hyperref[sec:exhibit]{Figure and table windows}}] A click on a figure or table in the outline opens it in a window of its own. Several can be open at a time, such as two figures and two tables, or one table in both languages.
 \item[{\hyperref[sec:zhfile]{A paper written in Chinese}}] A Chinese file opens as the Chinese side and is translated into English, and saving always writes the file's own language. A document taken for the wrong language is set right in one step.
 \item[{\hyperref[sec:latex]{LaTeX builds and PDF navigation}}] The PDF compiles inside the app. Unsaved edits compile in a cache folder, and the file on disk stays as last saved. A click on a sentence in the PDF selects it in the source, ready to polish. The paragraph at the cursor can be found in the PDF, and a build error opens its line.
-\item[{\hyperref[sec:zhpdf]{Chinese PDF}}] Once the English is translated, the Chinese PDF compiles in one step, and the Chinese PDF and a stand-alone Chinese .tex can be exported.
-\item[{\hyperref[sec:pair]{Your existing Chinese version}}] \texttt{paper\_zh.tex} or \texttt{sections\_zh/} pair with the English paragraph by paragraph. Edit either side and the matching paragraph of the other file is updated in place, with the rest unchanged.
-\item[{\hyperref[sec:assist]{Writing assistant}}] Polish (as you ask, when you write a request), ask, write new paragraphs in the manner of a reference paper, write figures (LaTeX code, a PDF picture or an editable PowerPoint diagram, traced from an image or in the style of one), fix LaTeX errors, or rewrite a translation and let the paragraph follow. A reference can be added as a file or taken from the materials folder, packages a figure needs are added, and in a LaTeX paper \ui{Accept} compiles before it applies. Jobs run in the background, and you decide what is applied.
+\item[{\hyperref[sec:zhpdf]{Chinese PDF}}] Once the English is translated, the Chinese PDF compiles in one step, and the Chinese PDF and a stand-alone Chinese .tex can be exported. When the translation itself breaks the build, the model can find and repair the fault in the translation, and the source is left as it is.
+\item[{\hyperref[sec:pair]{A Chinese file of your own}}] An existing \texttt{paper\_zh.tex} or \texttt{sections\_zh/} is paired with the English paragraph by paragraph. Edit either side and the matching paragraph of the other file is updated in place, with the rest unchanged. Without a Chinese file, the translation can be saved as one and is paired at once.
+\item[{\hyperref[sec:assist]{Writing assistant}}] Polish (as you ask, when you write a request), ask, write new paragraphs in the manner of a reference paper, write figures (LaTeX code, a PDF picture or an editable PowerPoint diagram, traced from an image or in the style of one), fix LaTeX errors, rewrite a translation and let the paragraph follow, or fix the translated PDF. A reference can be added as a file or taken from the materials folder, packages a figure needs are added, and in a LaTeX paper \ui{Accept} compiles before it applies. Jobs run in the background, and you decide what is applied.
 \item[{\hyperref[sec:materials]{My materials}}] The folders of research-builder's \texttt{materials/}. Your papers give the voice to write in, your papers and figures serve as references, and your icons go into PowerPoint figures.
-\item[{\hyperref[sec:templates]{Paper templates}}] ICLR 2027, ICML 2027, VLDB, VLDBJ, IEEE TKDE and IEEE TII built in. Official packages and your own projects can be imported as templates, and the open project exported.
-\item[{\hyperref[sec:provider]{APIs and key pools}}] OpenAI-compatible, OpenAI Responses and Anthropic APIs. A provider holds several keys, uses them evenly, moves to another key on rate limits, and takes a new key in place of an old one.
+\item[{\hyperref[sec:templates]{Paper templates}}] ICLR 2027, ICML 2027, VLDB, VLDBJ, IEEE TKDE and IEEE TII built in. Official packages (\texttt{.zip}, \texttt{.rar}, \texttt{.7z}, \texttt{.tar.gz}) and your own projects can be imported as templates, and the open project exported.
+\item[{\hyperref[sec:provider]{APIs and key pools}}] OpenAI-compatible, OpenAI Responses and Anthropic APIs. A provider holds several keys, uses them evenly, moves to another key on rate limits, and takes a new key in place of an old one. With ccauth installed, \hyperref[sec:ccauth]{several providers can be imported from it at once}.
 \item[{\hyperref[sec:log]{Request log} and \hyperref[sec:update]{updates}}] The log records the model, reasoning effort and service tier of every request. Any version published on GitHub can be installed from inside the app.
-\item[{\hyperref[sec:tray]{Close to the tray}}] Closed, the window hides and BiWrite stays in the menu bar or notification area with the document and its translations. A click on the icon brings it back.
+\item[{\hyperref[sec:windows]{Several windows}}] Each window holds one document, so that several papers can be edited at the same time. \ui{Open With} in Finder or Explorer lists BiWrite.
+\item[{\hyperref[sec:tray]{Close to the tray}}] When the last window is closed, it hides and BiWrite stays in the menu bar or notification area with the document and its translations. A click on the icon brings it back.
 \end{description}
-\fig{o-editor} shows the main window: \n{1} is the source, \n{2} the translation.
 
-\shot[0.8]{o-editor}{The main window: (1) English LaTeX on the left, (2) the Chinese paragraph by paragraph on the right}
+\subsection*{The main window}
+\fig{o-editor} shows the main window: \n{1} is the sidebar, \n{2} the source, \n{3} the translation and \n{4} the status bar. From left to right, the status bar shows the direction of translation, the kind of document, the word count, the progress of the translation and the usage of the current provider.
+
+\shot[0.8]{o-editor}{The main window: (1) files and outline, (2) the English LaTeX, (3) the Chinese paragraph by paragraph, (4) the status bar}
+
+\subsection*{The toolbar}
+In a wide window the buttons of the toolbar carry their names. In a narrower one only the icons are left, and the pointer on an icon shows what it does. \fig{o-tools-l} and \fig{o-tools-r} number every button from left to right.
+
+\shot[0.95]{o-tools-l}{Left half of the toolbar: (1) the sidebar, (2) New, (3) Open, (4) New window, (5) Save, (6) Save As, (7) export bilingual Markdown, (8) the kind of document, (9) swap the edited language}
+\shot[0.95]{o-tools-r}{Right half of the toolbar: (1) the open file and the files of the project, (2) Pair, (3) retranslate this paragraph, (4) the All menu, (5) pause or resume translation, (6) the writing assistant, (7) the glossary, (8) Settings, (9) the theme (auto, light, dark), (10) this guide, (11) the request log}
 
 \section{The writing workflow}
 \label{sec:flow}
-This section follows one paper from a new project to submission in ten steps. Each step gives the essentials and points to the section with the details.
+This section follows one paper from a new project to submission in ten steps. Before you start, install BiWrite and a TeX distribution (Section~\ref{sec:install}) and set up a model provider (Section~\ref{sec:provider}). Shortcuts are written for macOS. On Windows, use Ctrl for \cmdkey{} and Alt for \optkey{}. Each step gives the essentials and points to the section with the details.
 
 \subsection{Step 1: A new paper from a template}
 Click \ui{New} in the toolbar, find the venue in \ui{Papers and templates} (\fig{f-new} \n{1}), click \ui{New paper…} \n{2} and name the folder of the paper. BiWrite copies the template and opens its main file. Section~\ref{sec:templates} shows how to add templates of your own.
@@ -85,12 +98,14 @@ Click \ui{New} in the toolbar, find the venue in \ui{Papers and templates} (\fig
 \shot{f-new}{(1) The ICLR 2027 template, (2) New paper}
 
 \subsection{Step 2: Writing with the translation alongside}
-Write English on the left. 0.8 seconds after you stop typing, your changes reach the translation queue, and a changed paragraph is translated once it has stayed unchanged for 5 more seconds. The right pane then shows its Chinese (\fig{o-editor}). Settings can change the 5 seconds to anything from 0 to 60 (Section~\ref{sec:pacing}). A first draft in Chinese works too. When BiWrite finds the text is Chinese, it translates it into English instead (Section~\ref{sec:zhfile}).
+Write English on the left. BiWrite picks up your edits 0.8 seconds after you stop typing, and translates a changed paragraph once it has stayed unchanged for 5 more seconds. The right pane then shows its Chinese (\fig{o-editor}). Settings can change the 5 seconds to anything from 0 to 60 (Section~\ref{sec:pacing}). A first draft in Chinese works too. When BiWrite finds the text is Chinese, it translates it into English instead (Section~\ref{sec:zhfile}).
+
+For an existing paper of several files, \ui{Translate whole paper} in the \ui{All} menu translates every file in one go (Section~\ref{sec:whole}). While you write, the outline in the sidebar moves between sections, figures and tables (Section~\ref{sec:side}).
 
 \subsection{Step 3: Writing in the manner of a published paper}
 For paragraphs with a familiar shape, such as an introduction or related work, the writing assistant can write in the manner of a published paper.
 \begin{enumerate}
-\item Put the cursor in the paragraph the new text should follow, press \cmdkey J and choose \ui{Write} (\fig{f-imitate} \n{1}). \n{2} shows the paragraph the new text follows. With the cursor on an empty line, the new text goes there.
+\item Put the cursor in the paragraph that the new text should follow, press \cmdkey J and choose \ui{Write} (\fig{f-imitate} \n{1}). \n{2} shows the paragraph the new text follows. With the cursor on an empty line, the new text goes there.
 \item Write what you want at \n{3}: the subject, how many paragraphs, how long. For example, \ui{two paragraphs motivating in-context learning on graphs, written like the introduction of the reference paper}.
 \item Click \ui{+ File} \n{4} in the \ui{References} row and choose the paper to imitate, such as the \texttt{.tex} file of the UniClean paper. A LaTeX file gives its body without comments, and a long paper is cut after 120,000 characters. The chip shows the file name and its length \n{5}. \ui{+ Text} adds a pasted passage instead.
 \item Click \ui{Run} \n{6}.
@@ -109,7 +124,7 @@ The card (\fig{f-written}) shows the new paragraphs \n{1}, their Chinese paragra
 
 \subsection{Step 5: Figures and tables}
 \label{sec:figure}
-Choose \ui{Figure} (\fig{f-format} \n{1}), describe the figure or table \n{3}, for example \ui{accuracy on the four benchmarks as a table}, and click \ui{Run} \n{4}. In a LaTeX paper, \ui{Format} \n{2} chooses what it becomes.
+Put the cursor in the paragraph that the figure or table should follow, choose \ui{Figure} (\fig{f-format} \n{1}), describe the figure or table \n{3}, for example \ui{accuracy on the four benchmarks as a table}, and click \ui{Run} \n{4}. In a LaTeX paper, \ui{Format} \n{2} chooses what it becomes.
 \begin{description}[leftmargin=1em, style=nextline]
 \item[LaTeX code] LaTeX ready to insert, as described below.
 \item[PDF picture] TikZ built into a PDF of its own and included with \texttt{\textbackslash includegraphics}. When it does not compile, BiWrite has the model repair it first.
@@ -129,7 +144,7 @@ With \ui{LaTeX code}, the card gives LaTeX ready to insert (\fig{f-table} \n{1})
 
 A figure can start from reference images (\fig{f-trace}). \ui{+ Image} \n{1} in the \ui{References} row adds an image file, and \ui{+ Materials} \n{2} takes a figure from the materials folder (Section~\ref{sec:materials}). Each image is either \ui{Trace} or \ui{Style} \n{3}.
 \begin{description}[leftmargin=1em, style=nextline]
-\item[Trace] The image is a draft of this figure, such as a sketch or an older version. The model redraws it with its layout, parts, arrows and text, checks the text, symbols, formulas, numbers and steps against the paper, corrects what disagrees with the paper or is wrong in itself, and lists each correction in the notes. With \ui{Context} set to \ui{Whole document}, it checks against the whole paper.
+\item[Trace] The image is a draft of this figure, such as a sketch or an older version. The model redraws it with its layout, parts, arrows and text, checks the text, symbols, formulas, numbers and steps against the paper, corrects what disagrees with the paper or is wrong in itself, and lists each correction in the notes. With \ui{Context} in the writing assistant set to \ui{Whole document} (Section~\ref{sec:assist}), it checks against the whole paper.
 \item[Style] The image is a figure of another paper. The model takes only its layout, colours, lines, arrows and type sizes, while the content comes from your request and the paper, never the text or numbers of the image.
 \end{description}
 Images can be PNG, JPEG, WebP or GIF, and SVG, PDF and PowerPoint figures of the materials folder are turned into images first. Each can be up to 8 MB, and the model must accept images.
@@ -140,13 +155,13 @@ Images can be PNG, JPEG, WebP or GIF, and SVG, PDF and PowerPoint figures of the
 Open the PDF tab and press \cmdkey B. A click on a sentence in the PDF selects it in the source, ready to polish or edit (Section~\ref{sec:latex}). The line numbers in the margin of a submission do not get in the way.
 
 \subsection{Step 7: Editing the Chinese}
-Click \ui{EN \swapsym{} \zhch} to edit the Chinese on the left, with the English following (Section~\ref{sec:write}). To change one paragraph only, click the pencil on its Chinese on the right and rewrite the Chinese with \ui{Via translation}. The English is revised to say the same (Section~\ref{sec:pair}).
+Click \ui{EN \swapsym{} \zhch} to edit the Chinese on the left, with the English following (Section~\ref{sec:write}). To change one paragraph only, no swap and no Chinese file are needed. Click the pencil on its Chinese on the right and rewrite the Chinese with \ui{Via translation}. The English is revised to say the same (Section~\ref{sec:assist}).
 
 \subsection{Step 8: The Chinese PDF and .tex}
 In the PDF tab, switch to \ui{Chinese}, compile, and save the PDF and the Chinese \texttt{.tex} with \ui{Save PDF as…} and \ui{Export Chinese .tex…} (Section~\ref{sec:zhpdf}).
 
 \subsection{Step 9: Keeping the Chinese version in step}
-Put the exported Chinese \texttt{.tex} next to the English main file as \texttt{paper\_zh.tex}. The next time the English file opens, the two pair up, and an edit on either side updates the matching paragraph of the other file in place (Section~\ref{sec:pair}).
+Open the \ui{Save As} menu and choose \ui{Save the translation as a .tex file…}. The translation of the open file becomes a Chinese file of its own, paired with it at once. From then on an edit on either side updates the matching paragraph of the other file in place, and the two pair up again the next time you open them (Section~\ref{sec:pair}). For a paper of a single file, the Chinese \texttt{.tex} exported in step 8 pairs up too when it lies next to the English file as \texttt{paper\_zh.tex}.
 
 \subsection{Step 10: Saving and keeping versions}
 \cmdkey S saves, and \ui{Save As} keeps the versions of each stage. Once the paper is done, \ui{Export this project…} under \ui{New} packs it as a template for the next paper.
@@ -155,11 +170,11 @@ Put the exported Chinese \texttt{.tex} next to the English main file as \texttt{
 \label{sec:write}
 
 \subsection{Open and edit}
-\ui{Open} in the toolbar (\fig{w-open} \n{1}, \cmdkey O) opens a \texttt{.tex}, \texttt{.md} or \texttt{.txt} file. A LaTeX project of several files lists its files in the title bar \n{2}, to move between them. Each block on the right is one paragraph, heading or caption of the source. Click a block and the cursor moves to its paragraph, which is highlighted on both sides \n{3}. A click on a sentence of the translation selects the same sentence of the source, or only moves the cursor to the paragraph when the two have different numbers of sentences. With the cursor in the source, \cmdkey\optkey J (Ctrl+Alt+J) marks its sentence in the translation for a few seconds. When the right pane shows the PDF, the same keys find the cursor in the PDF.
+\ui{Open} in the toolbar (\fig{w-open} \n{1}, \cmdkey O) opens a \texttt{.tex}, \texttt{.md} or \texttt{.txt} file. A LaTeX project of several files lists its files in the toolbar \n{2}, to move between them. Each block on the right is one paragraph, heading or caption of the source. Click a block and the cursor moves to its paragraph, which is highlighted on both sides \n{3}. \n{4} opens a new window (Section~\ref{sec:windows}). A click on a sentence of the translation selects the same sentence of the source, or only moves the cursor to the paragraph when the two have different numbers of sentences. With the cursor in the source, \cmdkey\optkey J (Ctrl+Alt+J) marks its sentence in the translation for a few seconds. When the right pane shows the PDF, the same keys find the cursor in the PDF.
 
 Only the paragraphs you changed are translated again. Each is sent once it has stayed unchanged for the wait set in Settings (5 seconds by default), and its translation streams in as it arrives. A language swap, the PDF of the other language, an export and saving a paired file send the waiting paragraphs at once. Math, citations, references, labels, URLs and comments reach the model as placeholders and come back exactly as they were.
 
-\shot[0.8]{w-open}{(1) Open a file, (2) the files of the project, (3) the paragraph's translation}
+\shot[0.8]{w-open}{(1) Open a file, (2) the files of the project, (3) the paragraph's translation, (4) New window}
 
 \subsection{Switching the edited language}
 The \ui{EN \swapsym{} \zhch} button in the middle of the toolbar (\fig{w-swap} \n{1}) sets which language you edit on the left.
@@ -168,59 +183,141 @@ The \ui{EN \swapsym{} \zhch} button in the middle of the toolbar (\fig{w-swap} \
 \item After the swap, the left pane holds the Chinese (\fig{w-swapped} \n{2}) and you edit it, with the English on the right \n{3}. Only the paragraphs you change get new English, revised from your previous English. Every other paragraph keeps your exact English.
 \item Click again \n{1} to edit English. Paragraphs you did not change come back word for word.
 \end{enumerate}
-A swap needs every paragraph translated. If some are still being translated, the button waits and swaps once they are done. A second click swaps at once. The paragraphs not translated yet keep their text for the moment, are translated in the background and are filled in on the left as their translations arrive (\fig{f-filling}). A paragraph you edit before that keeps your edit. When you swap back, their English comes back word for word. While translation is paused nothing is filled in, and \ui{Continue with the rest} in the \ui{All} menu does it.
+A swap needs every paragraph translated. If some are still being translated, the button waits and swaps once they are done. A second click swaps at once. Paragraphs not translated yet keep their original text while BiWrite translates them in the background, and each is filled in on the left when its translation arrives (\fig{f-filling}). A paragraph you edit before that keeps your edit. When you swap back, the paragraphs you did not edit return to their original English word for word. While translation is paused nothing is filled in, and \ui{Continue with the rest} in the \ui{All} menu does it.
 
 \shot{w-swap}{(1) The button that swaps the edited language}
 \shot[0.8]{w-swapped}{After the swap: (1) the button reads \zhch{} \swapsym{} EN, (2) the Chinese is edited on the left, (3) the English follows on the right}
 \shot[0.8]{f-filling}{Swapping early: (1) editing the Chinese, (2) a paragraph still being translated, (3) the note in the status bar}
 
-Saving always writes the file's own language. While you edit the Chinese of an English file, saving writes the English composed from the translations. With a paired Chinese file, both files are written (Section~\ref{sec:pair}).
+Saving always writes the file's own language. While you edit the Chinese of an English file, saving writes the English on the right into the file. With a paired Chinese file, both files are written (Section~\ref{sec:pair}).
 
 \subsection{The All menu}
 \ui{All} in the toolbar (\fig{f-all} \n{1}) opens a menu.
 \begin{itemize}
-\item \n{2} \ui{Retranslate every paragraph} sends every paragraph again, without the cache. It is off while you edit the other language, since the right pane then holds the text of your file.
-\item \n{3} \ui{Continue with the rest} translates only paragraphs without a translation or whose translation failed, also while translation is paused. After an early swap, it also fills in paragraphs on the left still in the file's language.
-\item \n{4} \ui{Read the document as Chinese, translate into English} (in a Chinese paper, the opposite) is for a document whose language was taken wrongly (Section~\ref{sec:zhfile}).
+\item \n{2} \ui{Translate whole paper} appears in a project of several files and is described in the next section. The other entries act on the open file only.
+\item \n{3} \ui{Retranslate every paragraph} sends every paragraph again, without the cache. It is off while you edit the other language and in a paired document, where machine translation would replace text you wrote yourself.
+\item \n{4} \ui{Continue with the rest} translates only paragraphs without a translation or whose translation failed, also while translation is paused. After an early swap, it also fills in paragraphs on the left still in the file's language.
+\item \n{5} \ui{Read the document as Chinese, translate into English} (in a Chinese paper, the opposite) is for a document whose language was taken wrongly (Section~\ref{sec:zhfile}).
 \end{itemize}
 
-\shot{f-all}{(1) The All menu, (2) retranslate every paragraph, (3) continue with the rest, (4) change the document's language}
+\shot{f-all}{(1) The All menu, (2) translate the whole paper, (3) retranslate every paragraph, (4) continue with the rest, (5) change the document's language}
+
+\subsection{Translate the whole paper}
+\label{sec:whole}
+A paper of several \texttt{.tex} files can be translated in one go.
+\begin{enumerate}
+\item Choose \ui{Translate whole paper} in the \ui{All} menu, or click \ui{Translate all} at the top right of the translation. BiWrite goes through the files in the background and skips paragraphs that have a translation.
+\item The button turns into the progress (\fig{w-whole} \n{2}), the files done and then the paragraphs done, with a cross to stop. The status bar shows the same count \n{4}. You can open other files and keep writing meanwhile.
+\item After a stop, the paragraphs translated so far stay in the cache. \ui{Resume whole-paper translation} in the \ui{All} menu goes on from there.
+\end{enumerate}
+The switch at the top right of the translation \n{1} sets what it shows. \ui{This file} is the open file. \ui{Whole paper} follows the main file's includes and shows the entire paper. In the paragraphs of other files \n{3}, one without a translation shows its own words in a faint colour, and looking requests nothing. A click on one opens its file with that paragraph selected.
+
+\shot[0.8]{w-whole}{(1) What the translation shows, (2) the progress and the cross to stop, (3) paragraphs of another file, (4) the progress in the status bar}
 
 \subsection{A paper written in Chinese}
 \label{sec:zhfile}
-Opening a file, BiWrite judges its language from the paragraphs of the text, with math, citations and LaTeX commands left out. When Chinese clearly prevails, you edit the Chinese on the left with the English translation on the right, and the status bar reads zh \textrightarrow{} en (\fig{f-zhfile}). Then
+Opening a file, BiWrite judges its language from the paragraphs of the text, with math, citations and LaTeX commands left out. When Chinese clearly prevails, you edit the Chinese on the left with the English translation on the right, and the status bar reads zh \arr{} en (\fig{f-zhfile}). Then
 \begin{itemize}
-\item saving writes the Chinese on the left. The swap button lets you edit the English instead, and saving writes the Chinese composed from the translations back into the file,
-\item \ui{Chinese} in the PDF tab compiles the Chinese file on disk, \ui{English} compiles the English translation, and the export button reads \ui{Export English .tex…}.
+\item saving writes the Chinese on the left. The swap button lets you edit the English instead, and saving writes the Chinese on the right back into the file,
+\item \ui{Chinese} in the PDF tab compiles the Chinese paper itself, unsaved edits included, \ui{English} compiles the English translation, and the export button reads \ui{Export English .tex…}.
 \end{itemize}
 In a mixed document the judgment can be wrong, and you can set it right. When the text on the left plainly is the other language, the swap button reads it as such at once, without waiting (\fig{f-retarget}). Otherwise choose \ui{Read the document as Chinese, translate into English} or the opposite in the \ui{All} menu. The file stays as it is and is translated again from its language.
 
-\shot[0.8]{f-zhfile}{A Chinese file: (1) the button reads \zhch{} \swapsym{} EN and is not swapped, (2) the English translation on the right, (3) zh \textrightarrow{} en in the status bar}
-\shot[0.8]{f-retarget}{The swap button on a Chinese file taken for English: (1) the Chinese is now the source, (2) the status bar reads zh \textrightarrow{} en, (3) the note}
+\shot[0.8]{f-zhfile}{A Chinese file: (1) the button reads \zhch{} \swapsym{} EN and is not swapped, (2) the English translation on the right, (3) zh \arr{} en in the status bar}
+\shot[0.8]{f-retarget}{The swap button on a Chinese file taken for English: (1) the Chinese is now the source, (2) the status bar reads zh \arr{} en, (3) the note}
 
 \subsection{Save and Save As}
-\ui{Save} (\fig{w-save} \n{1}, \cmdkey S) overwrites the file. \ui{Save As} \n{2} (\cmdkey\shiftkey S) saves under a new name and suggests one not taken yet, for example \texttt{paper-2.tex}. The original stays as it was.
+\ui{Save} (\fig{w-save} \n{1}, \cmdkey S) overwrites the file. \ui{Save As} \n{2} (\cmdkey\shiftkey S) saves under a new name. In a LaTeX document it is a menu.
+\begin{itemize}
+\item \n{3} \ui{Save as a .tex file…} saves the open file only and suggests a name not taken yet, for example \texttt{paper-2.tex}. The original stays as it was. A paired file is saved along with it. When a section is saved under a name that the main file does not include, BiWrite says that the main file's PDF leaves the new file out.
+\item \n{4} \ui{Save the translation as a .tex file…} saves the translation of the open file as a file of its own and pairs the two (Section~\ref{sec:savezh}).
+\item \n{5} \ui{Save with the template into a new folder…} copies the whole paper with its sections, class, styles, figures and bibliography in the same folders, ready to compile there. Paired sections stay paired in the new folder.
+\item \n{6} \ui{Save as one .tex (sections merged)…} appears in a project of several files. It puts the main file and every section it includes into one file, in order. A section loaded with \texttt{\textbackslash include} keeps its page breaks, and the open file goes in as the editor shows it. The project stays as it is.
+\end{itemize}
 
-In a project of several files, the \ui{Save As} menu also has \ui{Save as one .tex (sections merged)…}. It puts the main file and every section it includes into one file, in order, a page break kept around each \texttt{\textbackslash include}d one, with the open file as edited, and the project stays as it is. When a section is saved under a new name that the main file does not include, BiWrite says that the main file's PDF leaves the new file out. To save the whole paper elsewhere, use \ui{Save with the template into a new folder…}, which keeps the main file and the sections in their folders, and the sections paired with \ui{Pair} stay paired in the new folder.
+\shot{w-save}{(1) Save, (2) Save As, (3) this file only, (4) the translation, paired with this file, (5) the whole paper in a new folder, (6) one merged file}
 
-When another program changes the open file or its paired file on disk (another editor, git, a sync service), BiWrite notices when its window gains focus and asks whether to load the latest version. \ui{Load} puts it in. With unsaved changes the button reads \ui{Load (discard unsaved changes)}. A paired file is paired again, and the document keeps your edits. \ui{Ignore} changes nothing, and that version is not asked about again. Saving never overwrites a change made elsewhere without asking: it offers \ui{Overwrite}, \ui{Save As…} and \ui{Cancel}. A paired file changed elsewhere is not written until you choose \ui{Overwrite}. Each of these notices has \ui{Show the changes} (\fig{w-elsewhere} \n{1}), which shows line by line how the file on disk differs from the version read when you began editing (\fig{w-diff}). It is there to look at and leaves the choice to you. After Save As, when the original file was changed elsewhere while you edited, a notice says so and the original stays as it is.
+\subsection{Files changed elsewhere}
+When another editor, git or a sync service changes the open file or its paired file, BiWrite asks whether to load the latest version as soon as its window gains focus.
+\begin{itemize}
+\item \ui{Load} puts in the version on disk. When the open file was changed elsewhere and has unsaved edits, the button reads \ui{Load (discard unsaved changes)}. When it is the paired file that was changed, \ui{Load} pairs it again and your edits in the open file stay.
+\item \ui{Ignore} changes nothing, and that version is not asked about again.
+\end{itemize}
+When the file on disk was changed elsewhere, saving first offers \ui{Overwrite}, \ui{Save As…} and \ui{Cancel} (\fig{w-elsewhere} \n{2}), and the same goes for a paired file. \ui{Show the changes} \n{1} shows line by line how the two versions differ (\fig{w-diff}). It is there to look at and leaves the choice to you. Save As leaves the original as it is. When the original was changed elsewhere while you edited, a note says so.
 
-\shot{w-save}{(1) Save, (2) Save As}
 \shot[0.85]{w-elsewhere}{Saving a file changed elsewhere while you edited: (1) Show the changes, (2) Overwrite or Save As}
 \shot[0.85]{w-diff}{(1) What each side is, (2) the changes line by line, the removed struck out and the added coloured}
 
 \subsection{Glossary}
 \ui{Glossary} in the toolbar opens the glossary (\fig{w-glossary}). In the table \n{1}, set your preferred Chinese for a term or tick \ui{Keep EN}. The buttons \n{2} import and export CSV files with the columns \texttt{term,translation} (UTF-8). After a change, only paragraphs that mention the term are translated again.
 
-\shot[0.6]{w-glossary}{The glossary: (1) terms and their Chinese, (2) import, export and save}
+\shot[0.6]{w-glossary}{The glossary: (1) terms and their Chinese, (2) filter, add, import and export}
+
+\subsection{Word count and text size}
+The status bar shows the word count (\fig{w-count} \n{1}), and with a selection the words selected as well. A click on it opens the details \n{2}: the Chinese characters, the English words and numbers, the characters without spaces and the characters of the source. In a LaTeX document the preamble, comments, math, tables, code, commands and citations are not counted.
+
+\shot[0.6]{w-count}{(1) The word count, (2) the details}
+
+\cmdkey + and \cmdkey - change the text size of the source and the translation, and \cmdkey 0 restores the default. \ui{Text size} in the \ui{Window} section of Settings does the same.
+
+\subsection{Several windows}
+\label{sec:windows}
+Each window holds one document, so that several papers can be edited at the same time.
+\begin{itemize}
+\item \ui{New window} in the toolbar (\cmdkey\shiftkey N) opens an empty window. \ui{Open}, \ui{Open LaTeX folder…} and a new paper from a template use the current window when it is empty and a new one otherwise, so the document you had open stays.
+\item A file is open in one window only. Opening it again brings that window to the front. The files of one project are switched within one window.
+\item In Finder, right-click a \texttt{.tex}, \texttt{.md} or \texttt{.txt} file and choose BiWrite under \ui{Open With}. The file opens in an empty or a new window. On Windows, use \ui{Open with} in Explorer's context menu.
+\item Closing a window asks only about its own unsaved changes, and quitting asks about those of every window. Settings, the interface language and the theme are the same in all windows.
+\end{itemize}
+
+\section{Files and outline}
+\label{sec:side}
+The first button of the toolbar (\fig{s-side} \n{1}) or \cmdkey\shiftkey E opens the sidebar. Its upper half lists the files of the project \n{2}, and the lower half is the outline of the whole paper \n{4}. The width of the sidebar and the height of its halves can be dragged, and a double click on a divider restores the default.
+
+\shot[0.8]{s-side}{(1) Open the sidebar, (2) the files of the project, (3) Paper only, (4) the outline, (5) its language, (6) what it lists}
+
+\subsection{The files of the project}
+A click on a \texttt{.tex} file opens it in the editor, a click on a picture shows the picture, and a click on any other file shows its place in Finder or Explorer. The file that compiles is marked \ui{Main file}.
+
+\ui{Paper only} (\fig{s-side} \n{3}) is ticked by default. It hides backups, draft folders, files made by a build and unrelated files, and always shows the files the paper uses. Unticked (\fig{s-hide} \n{1}), every file is shown.
+
+To hide a folder, point to it and click the eye icon \n{2}. It is then left out while \ui{Paper only} is ticked. To bring it back, untick \ui{Paper only} and click the same icon. The file list in the toolbar follows the same setting. This changes only what is shown, and no file on disk is touched.
+
+\shot[0.6]{s-hide}{(1) Paper only unticked, with every file shown, (2) hide this folder}
+
+\subsection{The outline}
+The outline lists the headings, figures and tables of the main file and of every file it includes. A click on one opens its file at that place (\fig{s-outline} \n{4}). The outline follows your typing and marks the section, figure or table at the cursor.
+\begin{itemize}
+\item \n{2} sets what it lists. \ui{All}, the default, puts each figure and table under its section. \ui{Sections} lists the headings alone, and \ui{Figures} the figures and tables.
+\item \n{1} switches between the English and the Chinese outline. The Chinese headings \n{3} come from the paired Chinese file, or from the translation when there is none. A heading not translated yet keeps its own words.
+\end{itemize}
+A Markdown file has no list of files, and the outline shows its headings.
+
+\shot{s-outline}{(1) The language of the outline, (2) All, Sections or Figures, (3) the Chinese outline, (4) the place in the editor}
+
+\subsection{Figures and tables in windows of their own}
+\label{sec:exhibit}
+A click on a figure or table in the outline, or on a picture among the files, opens it in a window of its own (\fig{s-windows}). The window stays above the main one, where you can go on editing.
+\begin{itemize}
+\item Each figure and table has its own window. The first four go to the four corners of the text area, clear of the outline. Up to 8 are open at a time, and then the oldest window is used again. A click on one already open brings its window to the front.
+\item With the outline in Chinese, a click opens the figure or table of the Chinese version. When the Chinese version uses a picture file of its own, that picture is shown.
+\item Scroll with \cmdkey{} (Ctrl on Windows) to zoom, or use the plus and minus at the top right of the window.
+\item A single picture is shown from its file. A table, a TikZ drawing or a figure of several pictures is taken from the built PDF. When there is none yet, it is built first, and what you clicked appears when it is ready.
+\end{itemize}
+
+\shot[0.8]{s-windows}{Four windows side by side: a table and a figure, each in English and in Chinese}
+
+The last button at the top right of a figure window moves the figure or table into the right part of the main window (\fig{s-docked}). There, \n{3} opens it in a window of its own again. \ui{Open figures and tables in a window of their own}, in the \ui{Window} section of Settings, sets where they open. Unticked, they always open in the main window. A click with \cmdkey{} (Ctrl on Windows) on a picture among the files shows it in its folder.
+
+\shot[0.8]{s-docked}{In the main window: (1) a table in the outline, (2) zoom, (3) open in a window of its own, (4) close}
 
 \section{LaTeX papers}
 \label{sec:latex}
 
 \subsection{Open a project}
-Open a \texttt{.tex} file with \ui{Open}, or click \ui{New} (\fig{l-files} \n{1}) and choose \ui{Open LaTeX folder…} to open a project by its main file. A project of several files lists them in the title bar \n{2}, with the main file marked. The right pane of a LaTeX document has two tabs, \ui{Translation} and \ui{PDF} \n{3}. A project file that \texttt{\textbackslash input} or \texttt{\textbackslash include} reads has an arrow after its name in the editor. A click on it, or a \cmdkey-click on the name, opens that file. With a section open, \ui{Main file} in the title bar goes back to the main file. In a project of several files, the \ui{Translation} tab switches between \ui{This file} and \ui{Whole paper}. The whole paper follows the main file's includes to any depth. Other files' paragraphs come from their paired Chinese files or the translations in the cache, a paragraph without one shows its own words in a faint colour, and looking requests nothing. A click on one opens its file with that paragraph selected.
+Open a \texttt{.tex} file with \ui{Open}, or click \ui{New} (\fig{l-files} \n{1}) and choose \ui{Open LaTeX folder…} to open a project by its main file. A project of several files lists them in the toolbar \n{2}, with the main file marked. The right pane of a LaTeX document has two tabs, \ui{Translation} and \ui{PDF} \n{3}. A project file that \texttt{\textbackslash input} or \texttt{\textbackslash include} reads has an arrow after its name in the editor. A click on it, or a \cmdkey-click on the name, opens that file. With a section open, \ui{Main file} in the toolbar goes back to the main file. \ui{This file} and \ui{Whole paper} at the top right of the \ui{Translation} tab are described in Section~\ref{sec:whole}.
 
-BiWrite finds the main file from a \texttt{\% !TEX root = …} comment, else from the \texttt{\textbackslash input} and \texttt{\textbackslash include} chains that reach the open file, however deeply nested. The engine comes from a \texttt{\% !TEX program} comment, else the project's \texttt{latexmkrc} (\texttt{\$pdf\_mode}), else the packages of the preamble.
+BiWrite finds the main file from a \texttt{\% !TEX root = …} comment, otherwise from the \texttt{\textbackslash input} and \texttt{\textbackslash include} chains that reach the open file, however deeply nested. The engine comes from a \texttt{\% !TEX program} comment, otherwise from \texttt{\$pdf\_mode} in the build settings file \texttt{latexmkrc} of the project, and otherwise from the packages of the preamble.
 
 \shot[0.95]{l-files}{(1) New and Open LaTeX folder, (2) the files of the project, (3) the Translation and PDF tabs}
 
@@ -230,7 +327,14 @@ BiWrite finds the main file from a \texttt{\% !TEX root = …} comment, else fro
 \item Click \ui{Compile} \n{2} or press \cmdkey B (Ctrl+B on Windows). It compiles what the editor shows, with no need to save first (see the next section).
 \item The PDF appears. \n{3} shows the time taken and the numbers of errors and warnings, and the problem list \n{4} links each one to its line.
 \end{enumerate}
-\ui{Compile after saving a .tex file} is on by default, so every save compiles again. A document with errors still gets its PDF, with the errors listed. \ui{Fold} at the top right of the list folds it away, and a click on the build result \n{3} shows it again. \ui{Copy log} copies every problem and the build output. When a picture the document names is not on disk yet and the document gives its web address (a download command in a comment, say, ending in the file's name), the PDF pane lists it, and \ui{Download into the paper's folder} fetches it and builds again. Only pictures and PDFs are fetched, only into the paper's folder, and never over a file that is there. A project with its own build settings, \texttt{latexmkrc}, is noted once, on its first build. Such a file can run any command, so look at it first in a project from someone else.
+A few more things about builds:
+\begin{itemize}
+\item Every save of a \texttt{.tex} file compiles again. \ui{Compile after saving a .tex file} in Settings turns this off.
+\item A document with errors still gets its PDF. \ui{Fold} at the top right of the problem list folds it away, and a click on the build result \n{3} shows it again. \ui{Copy log} copies every problem and the build output.
+\item Pinch on the trackpad, scroll with Ctrl held (on macOS too), or use the plus and minus above the PDF to zoom.
+\item When a picture the document names is not on disk and the document gives its web address (a download command in a comment, say, ending in the file's name), the PDF pane lists it. \ui{Download into the paper's folder} fetches it and builds again. Only pictures and PDFs are fetched, and never over a file that is there.
+\item A project with its own build settings, \texttt{latexmkrc}, is noted on its first build. Such a file can run any command, so look at it first in a project from someone else.
+\end{itemize}
 
 \shot{l-compile}{(1) The PDF tab, (2) Compile, (3) the result, (4) the problem list}
 
@@ -243,7 +347,7 @@ In a few cases the edited section cannot go into the copy, for example when a cu
 \subsection{From the PDF to the source}
 Click a sentence in the PDF (\fig{l-click} \n{1}) and the same sentence is selected in the source \n{2}. A small menu next to the click \n{3} offers \ui{Polish}, \ui{Polish…} and \ui{Ask…} on that sentence. \ui{Polish} polishes by the writing rules at once, and \ui{Polish…} opens the writing assistant to write a request first. If the sentence is in another file of the project (such as \texttt{sections/04\_method.tex}), BiWrite opens that file and selects it there, after asking when the open file has unsaved changes.
 
-BiWrite checks the words under the click. Things drawn over the text, such as the line numbers in the margin of a submission or a running header, mislead SyncTeX, and then BiWrite looks the clicked words up in the open file and in the other files of the project.
+BiWrite checks the words under the click. Things drawn over the text, such as the line numbers in the margin of a submission or a running header, can interfere with SyncTeX, the record of which source line each place of the PDF comes from. BiWrite then looks for the clicked words in the open file and in the other files of the project.
 
 \shot[0.8]{l-click}{(1) A click on a sentence in the PDF, (2) the sentence selected in the source, (3) the menu}
 
@@ -259,18 +363,19 @@ The Chinese PDF is the translation set as a document, compiled with XeLaTeX with
 \item Open the English paper and wait until every paragraph is translated. The status bar counts translated, in-flight and pending paragraphs.
 \item In the PDF tab, click \ui{Chinese} (\fig{l-zh} \n{1}). The first switch compiles it, and \ui{Compile} \n{2} builds it again later.
 \item Paragraphs not translated yet are set in English, and a note above the PDF counts them \n{3}.
+\item When the build fails, \ui{Diagnose \& fix translation} \n{4} has the model find the fault in the translation (Section~\ref{sec:zhfix}).
 \end{enumerate}
 The Chinese PDF and its build files are kept in the hidden folder \texttt{.biwrite/zh/} of the paper's folder. None of your files are touched.
 
-In a project of several files, the Chinese PDF is the whole paper whichever file is open. A Chinese main file of the project's own (\texttt{main\_zh.tex}, or one paired with the main file by \ui{Pair}) that includes the open section, or its Chinese file, is built as it is. Otherwise the main file's title and abstract and each other section come from their paired Chinese files, else from the translations in the cache, and no translation is requested for them. A click in the Chinese PDF opens the English section at that paragraph.
+In a project of several files, the Chinese PDF is the whole paper whichever file is open. There are two cases. When the project has a Chinese main file of its own (such as \texttt{main\_zh.tex}, or a file paired with the English main file by \ui{Pair}, see Section~\ref{sec:pair}) and that file includes the open file or its Chinese version, the Chinese main file is built as it is. When there is none, the open file uses the translation on the right, and each other file uses its paired Chinese file, or the translations in the cache when it has none. No translation is requested for them. A click in the Chinese PDF opens the English section at that paragraph.
 
-\shot{l-zh}{(1) Show the Chinese PDF, (2) Compile, (3) paragraphs not translated yet}
+\shot{l-zh}{(1) Show the Chinese PDF, (2) Compile, (3) paragraphs not translated yet, (4) Diagnose \& fix translation}
 
 \subsection{Export the Chinese PDF and .tex}
 On the Chinese PDF (\fig{l-export}):
 \begin{itemize}
 \item \n{1} \ui{Save PDF as…} saves a copy of the Chinese PDF, named \texttt{paper.zh.pdf} by default. The same button saves the English PDF.
-\item \n{2} \ui{Export Chinese .tex…} saves a LaTeX file that compiles on its own with XeLaTeX, named \texttt{paper\_zh.tex} by default. A Chinese paper exports its English version here instead, with \ui{Export English .tex…} on the English PDF. In a project of several files the export is the whole paper with the translations of every section, named after the main file, to compile beside it.
+\item \n{2} \ui{Export Chinese .tex…} saves a LaTeX file that compiles on its own with XeLaTeX, named \texttt{paper\_zh.tex} by default. A Chinese paper exports its English version here instead, with \ui{Export English .tex…} on the English PDF. In a project of several files the export is the whole paper with the translations of every section, with a name such as \texttt{main-merged\_zh.tex}. Save it in the folder of the main file, where the build finds the same styles and figures.
 \item \n{3} \ui{Show in folder} shows the PDF in Finder or Explorer.
 \end{itemize}
 
@@ -283,42 +388,62 @@ On the Chinese PDF (\fig{l-export}):
 \item The built-in templates are ICLR 2027, ICML 2027, VLDB (PVLDB volume 20, 2027), VLDBJ, IEEE TKDE and IEEE TII. The first five use the official template files, and TII comes with a short skeleton paper.
 \item \n{1} \ui{New paper…} copies a template into a folder you name and opens the main file. The PDF tab compiles it.
 \item \n{2} \ui{Open LaTeX folder…} opens an existing paper project.
-\item \n{3} \ui{Import folder…} and \ui{Import archive…} keep an official package or an existing project as a template of your own, listed under \ui{My templates}. After picking one you can change its \ui{Name} and choose as \ui{Main file} the \texttt{.tex} a new paper opens. \ui{How to import, with an example} beside \ui{My templates} goes through each step with the official AAAI 2027 template.
-\item \n{4} \ui{Export this project…} zips the open project with a template manifest, for others to import.
+\item \n{3} \ui{Import folder…} and \ui{Import archive…} keep an official package or an existing project as a template of your own, as shown below.
+\item \n{4} \ui{Export this project…} zips the open project with a description of the template, for others to import.
+\item \n{5} \ui{How to import, with an example} opens a web page that goes through each step with the official AAAI 2027 template and lists the main files of common packages.
 \end{itemize}
 
-\shot{l-templates}{(1) A new paper from a template, (2) Open LaTeX folder, (3) import a template, (4) export the project}
+\shot[0.8]{l-templates}{(1) A new paper from a template, (2) Open LaTeX folder, (3) import a template, (4) export the project, (5) an example of an import}
 
-\section{An existing Chinese version}
+When your venue is not among the built-in templates, import its official package.
+\begin{enumerate}
+\item Download the package from the website of the venue. It does not need to be unpacked. BiWrite reads \texttt{.zip}, \texttt{.rar}, \texttt{.7z}, \texttt{.tar.gz} and similar files, and the source of an Overleaf project works too.
+\item Choose it with \ui{Import archive…}, or use \ui{Import folder…} for one already unpacked.
+\item At the bottom of the window, fill in the \ui{Name} (\fig{t-form} \n{1}) and choose as \ui{Main file} \n{2} the \texttt{.tex} that a new paper opens and compiles. When the package has one example for the submission and one for the final version, pick the one you need.
+\item Click \ui{Import} \n{3}. The template appears under \ui{My templates}, and its \ui{New paper…} starts a paper.
+\end{enumerate}
+
+\shot{t-form}{(1) The name of the template, (2) its main file, (3) Import}
+
+\section{A Chinese file of your own}
 \label{sec:pair}
-If you keep a Chinese version by hand (\texttt{paper\_zh.tex} next to \texttt{paper.tex}), BiWrite uses it instead of translating. Once the two files are paired, editing the English updates the matching paragraph of the Chinese file, and editing the Chinese updates the English file.
+If you keep a Chinese version by hand (\texttt{paper\_zh.tex} next to \texttt{paper.tex}), BiWrite uses it instead of translating. Without one, BiWrite can make it from the translation. Once the two files are paired, editing the English updates the matching paragraph of the Chinese file, and editing the Chinese updates the English file.
 
 \subsection{Automatic pairing}
 Opening an English file looks for its Chinese counterpart by name and pairs them when their paragraphs match:
 \begin{itemize}
-\item a suffix in the same folder: \texttt{paper.tex} with \texttt{paper\_zh.tex}, or \texttt{.zh}, \texttt{-zh}, \texttt{\_cn},
+\item a suffix in the same folder: \texttt{paper.tex} or \texttt{paper\_en.tex} with \texttt{paper\_zh.tex}, or \texttt{.zh}, \texttt{-zh}, \texttt{\_cn},
 \item parallel language folders: \texttt{sections\_en/04\_method.tex} with \texttt{sections\_zh/04\_method.tex}, \texttt{en/} with \texttt{zh/}.
 \end{itemize}
 
 \subsection{Pair by hand}
 \begin{enumerate}
-\item Open and save the English file.
-\item Click \ui{Pair} (\fig{p-import} \n{1}, the link icon) next to the file name in the title bar.
-\item Choose the Chinese file. BiWrite aligns the two files paragraph by paragraph. The title bar shows the Chinese file (\fig{p-paired} \n{1}), the status bar counts the paired paragraphs \n{2}, and the right pane shows your Chinese \n{3}.
+\item Open the English file. A new document has to be saved first.
+\item Click \ui{Pair} (\fig{p-import} \n{1}, the link icon) next to the file name in the toolbar.
+\item Choose the Chinese file. BiWrite aligns the two files paragraph by paragraph. The toolbar shows the Chinese file (\fig{p-paired} \n{1}), the status bar counts the paired paragraphs \n{2}, and the right pane shows your Chinese \n{3}.
 \end{enumerate}
 Paragraphs pair by kind (paragraph, heading, caption), shared citation keys, references, labels, math, numbers and names, and length. A figure placed elsewhere in the Chinese file still finds its partner. Paragraphs without a partner are translated, but their translation is not written into the Chinese file.
 
 \shot{p-import}{(1) Pair}
 \shot[0.8]{p-paired}{After pairing: (1) the Chinese file, (2) the paired paragraphs, (3) your Chinese on the right}
 
+\subsection{Save the translation as a file}
+\label{sec:savezh}
+Without a Chinese file yet, choose \ui{Save the translation as a .tex file…} in the \ui{Save As} menu (\fig{w-save} \n{4}).
+\begin{enumerate}
+\item Choose the folder and the name. The suggested name drops a final \texttt{\_en} and adds \texttt{\_zh}, so \texttt{paper\_en.tex} becomes \texttt{paper\_zh.tex}. Any other name works too.
+\item The two files are paired as soon as the new one is saved, and the toolbar shows its name. Every later save updates both files, and the next time they open together.
+\item A paragraph without a translation keeps its own words in the new file until its translation arrives.
+\end{enumerate}
+
 \subsection{Editing and saving a pair}
 \begin{itemize}
 \item The right pane shows your Chinese, with no requests.
 \item Edit an English paragraph, and only its Chinese is revised, from your Chinese.
 \item You can also edit the Chinese directly. The pencil on a paragraph on the right (\fig{p-edit} \n{1}) opens \ui{Via translation} in the writing assistant with the paragraph's Chinese in the box \n{2}. Rewrite it and click \ui{Run} \n{3}: the model revises the English as little as possible to say the same. The card shows the change to the English (\fig{p-done} \n{1}), and \ui{Accept} \n{2} applies it, with your sentence as the paragraph's Chinese.
-\item Saving writes both files. Only changed paragraphs are replaced in the Chinese file, and the rest stays byte for byte. If a translation is still on its way, the English is saved at once and the Chinese file follows when the translation arrives.
+\item Saving writes both files. Only changed paragraphs are replaced in the Chinese file, and the rest stays the same byte for byte. If a translation is still on its way, the English is saved at once and the Chinese file follows when the translation arrives.
 \item After the swap, you edit your Chinese file on the left, and changes go back into the English file the same way.
-\item \ui{Save As} (\fig{p-saveas} \n{1}) saves both files under the new name, for example \texttt{paper-2.tex} and \texttt{paper\_zh-2.tex}. The original two stay as they were.
+\item \ui{Save as a .tex file…} in the \ui{Save As} menu (\fig{p-saveas} \n{1}) saves both files under the new name, such as \texttt{paper-2.tex} and \texttt{paper\_zh-2.tex}. The original two stay as they were.
 \end{itemize}
 
 \shot[0.55]{p-edit}{(1) The pencil, (2) the paragraph's Chinese to rewrite, (3) Run}
@@ -326,12 +451,12 @@ Paragraphs pair by kind (paragraph, heading, caption), shared citation keys, ref
 \shot{p-saveas}{(1) Save As, (2) unpair}
 
 \subsection{PDFs of a pair, and unpairing}
-With a pair, \ui{Chinese} in the PDF tab compiles your own Chinese main file (\texttt{paper\_zh.tex}), not a document assembled from the translation. A click in the Chinese PDF selects the matching English paragraph. The cross on the Chinese file in the title bar (\fig{p-saveas} \n{2}) ends the pair, and saving no longer writes the Chinese file.
+When the main file of the paper is paired, \ui{Chinese} in the PDF tab compiles your own Chinese main file (\texttt{paper\_zh.tex}), not a document assembled from the translation. When only some sections of a project are paired, see Section~\ref{sec:zhpdf}. A click in the Chinese PDF selects the matching English paragraph. The cross on the Chinese file in the toolbar (\fig{p-saveas} \n{2}) ends the pair, and saving no longer writes the Chinese file.
 
 \section{Writing assistant}
 \label{sec:assist}
 
-\subsection{Open it and pick one of six tasks}
+\subsection{Open it and pick one of seven tasks}
 \ui{Assistant} in the toolbar or \cmdkey J opens the writing assistant on the right (\fig{a-dock}). It works on the selection, or on the paragraph at the cursor \n{2}, as the editor shows it, saved or not.
 \begin{enumerate}
 \item Pick a task at \n{1}.
@@ -339,11 +464,12 @@ With a pair, \ui{Chinese} in the PDF tab compiles your own Chinese main file (\t
 \item[Polish] Applies the writing rules. It removes AI-style phrasing and dashes or semicolons that splice sentences, and keeps claims, numbers, citations and formulas. With a request in the box, for example \ui{shorter, state the number of benchmarks}, it changes the text as asked, by the same rules. \cmdkey\shiftkey P polishes the paragraph at the cursor.
 \item[Ask] Answers a question about the selection or the whole paper, and leaves the text as it is.
 \item[Write] Writes new paragraphs as you ask, inserted after the paragraph, in the manner of a reference paper when you add one (Section~\ref{sec:flow}, step 3).
-\item[Figure] Writes LaTeX code, a PDF picture or a PowerPoint diagram from a description, inserted after the paragraph with the packages it needs, traced from a reference image or in its style (Section~\ref{sec:figure}).
+\item[Figure] Makes LaTeX code, a PDF picture or a PowerPoint diagram from a description and inserts it after the paragraph with the packages it needs. A reference image to trace, or to take the style from, is optional (Section~\ref{sec:figure}).
 \item[Via translation] Fills the box with the paragraph's translation. Rewrite it and run, and the paragraph is revised to say the same (Section~\ref{sec:pair}).
 \item[Fix] Compiles the whole document, gives TeX's errors to the model and offers the changes that make it compile (Section~\ref{sec:fix}). It appears in LaTeX documents only.
+\item[Fix translated PDF] Compiles the translated PDF, finds the errors that the translation causes and lists changes to the translation one by one. The source is left as it is (Section~\ref{sec:zhfix}). It appears in LaTeX documents only.
 \end{description}
-\item Write the instruction or question at \n{3} (polishing needs none).
+\item Write the instruction or question at \n{3}. \ui{Polish}, \ui{Fix} and \ui{Fix translated PDF} need none, and \ui{Via translation} fills in the translation of the paragraph for you to edit.
 \item \n{4} \ui{Context} sends the text alone, with its neighbouring paragraphs, or with the whole paper. In a project of several files the whole paper is put together from the main file, with the open file as edited.
 \item \n{5} \ui{References} takes passages whose style to follow (\ui{+ Text}), whole papers as \texttt{.tex}, \texttt{.md} or \texttt{.txt} files (\ui{+ File}), images (\ui{+ Image}), or papers and figures of the materials folder (\ui{+ Materials}, Section~\ref{sec:materials}).
 \item Click \ui{Run} \n{6}. The job runs in the background while you keep writing.
@@ -352,14 +478,33 @@ With a pair, \ui{Chinese} in the PDF tab compiles your own Chinese main file (\t
 \shot{a-dock}{(1) Task, (2) target, (3) instruction, (4) context, (5) references, (6) Run}
 
 \subsection{Decide on the result}
-The finished card (\fig{a-result}) shows the changes as a diff \n{1} (deleted words struck out, new ones highlighted), the translation of the revision \n{2} and the reasons for the changes in Chinese and English \n{3}. \ui{Accept} \n{4} writes the revision where the text is now, even after you kept typing. If the target itself was edited meanwhile, the card says so, and \ui{Re-apply with the model} brings the revision onto the current text. \ui{Again} runs the job once more, \ui{Keep} folds the card into one line to decide later (it can still be accepted when shown again), \ui{Discard} drops it, and \cmdkey Z undoes an accepted revision. After Accept or Discard the card folds into one line too, and \ui{Show} opens the result again. \ui{Revert} on an accepted card undoes that one change and leaves later edits as they are, and the card can then be accepted again. Reverting an inserted figure takes it out at once, and the model then decides which of the lines it added before \texttt{\textbackslash begin\{document\}} are still needed, keeping booktabs while another table has \texttt{\textbackslash toprule}, say. The lines it picks are taken out of a copy that is built, and they go only when that brings no new error. Otherwise every line stays. The card names the lines taken out and those kept. When the model cannot be reached, only the figure goes and the lines stay. \ui{Stop} on the card ends that check and leaves the lines as they are. If the text it put in was edited since, nothing is overwritten and the card shows the text from before, to copy and put back by hand. \ui{Delete} takes the card off the list.
+The finished card (\fig{a-result}) shows the changes as a diff \n{1} (deleted words struck out, new ones highlighted), the translation of the revision \n{2} and the reasons for the changes in Chinese and English \n{3}. Its buttons are:
+\begin{itemize}
+\item \ui{Accept} \n{4} writes the revision into the text, also when you kept typing meanwhile. When the target itself was edited, the card says so, and \ui{Re-apply with the model} brings the revision onto the current text. \cmdkey Z undoes an accepted revision.
+\item \ui{Again} runs the job once more.
+\item \ui{Keep} folds the card into one line to decide later. It can still be accepted when shown again.
+\item \ui{Discard} drops the result. After Accept or Discard the card folds into one line too, and \ui{Show} opens it again.
+\item \ui{Revert}, on an accepted card, undoes that one change and leaves later edits as they are. The card can then be accepted again. When the text it put in was edited since, nothing is overwritten and the card shows the text from before, to copy and put back by hand.
+\item \ui{Delete} takes the card off the list.
+\end{itemize}
+
+Reverting an inserted figure takes it out of the text at once, and the model decides which of the lines added to the preamble are no longer needed. While another table uses \texttt{\textbackslash toprule}, for example, booktabs stays. The lines no longer needed are first taken out of a copy that is built, and they are deleted only when that brings no new error. The card names the lines taken out and those kept. When the model cannot be reached, or \ui{Stop} ends the check, the preamble stays as it is.
 
 \shot{a-result}{(1) The diff, (2) the translation, (3) the reasons, (4) Accept}
 
 \subsection{Accepting with the model's fit and a build}
-In a LaTeX paper saved as a \texttt{.tex} file, \ui{Accept} (\fig{a-smart} \n{1}) does not apply the result at once. Its code may use a package, a TikZ library or a colour the document lacks, and the document would then fail to compile. BiWrite first gives the result and the document to the model to fit it to the document, using the packages and colours the document has and adding the lines it needs before \texttt{\textbackslash begin\{document\}}, and the card shows \ui{Fitting it to the document}. The document is then compiled with the result, which is applied when that brings no new error. When it brings new errors, the model repairs them, in at most three rounds, and the result is applied once it compiles. Errors the document had before do not count. The applied card says the model fitted it or repaired it to compile (\fig{a-smart-done} \n{1}), and shown again it lists the changes made to compile \n{2} and the lines added to the preamble \n{3}. When errors are left after three rounds, or neither the model nor a build can be used, the model is left out and the result is applied as it is, the card says why, and \ui{Fix} can follow. \ui{Stop} on the card cancels the check, and nothing is applied. While one card is accepted or reverted, \ui{Accept} and \ui{Revert} of the others wait for it, and the editor takes no typing until it is done. In a new document not saved yet, in Markdown and in plain text, \ui{Accept} applies the result at once. \ui{Accept and Revert with the model's help}, in the \ui{Writing assistant} section of Settings (\fig{c-assistant} \n{2}), is ticked by default. Unticked, Accept applies the result at once and Revert takes out only the text. All of this changes only what the editor shows, builds are made in the cache folder \texttt{.biwrite/}, and only \ui{Save} or \ui{Save As} writes your files.
+The code of a result may use a package, a TikZ library or a colour that the document lacks, and the document would then fail to compile. In a LaTeX paper saved as a \texttt{.tex} file, \ui{Accept} (\fig{a-smart} \n{1}) therefore checks the result before it is applied.
+\begin{enumerate}
+\item The model fits the result to the document. It uses the packages and colours the document has and adds the lines it needs to the preamble. The card shows \ui{Fitting it to the document}.
+\item A copy of the document is compiled with the result, which is applied when that brings no new error. Errors the document had before do not count.
+\item When it brings new errors, the model repairs them, in at most three rounds, and the result is applied once it compiles.
+\item When errors are left after three rounds, or when the model or the compiler cannot be used, the result is applied as it was. The card says why, and \ui{Fix} can follow.
+\end{enumerate}
+The applied card gives the result of the check (\fig{a-smart-done} \n{1}), and shown again it lists the changes made to compile \n{2} and the lines added to the preamble \n{3}. \ui{Stop} on the card cancels the check, and nothing is applied. During a check or a revert, \ui{Accept} and \ui{Revert} of the other cards and typing in the editor wait until it is done.
 
-In a project of several files, each card belongs to the file and the language it was made in. With another file open, or the other language, the card names its file, and \ui{Switch there} goes back to accept it. A card whose text changed meanwhile so that its place is gone says so and cannot be accepted. While a card is accepted or reverted, opening another file or swapping languages waits for it. When a figure inserted in a section needs packages the main file's preamble lacks, the check adds them to its copy of the main file, and the card names the lines to add there.
+In a new document not saved yet, in Markdown and in plain text, \ui{Accept} applies the result at once. The same goes for LaTeX when \ui{Accept and Revert with the model's help} is unticked in the \ui{Writing assistant} section of Settings (\fig{c-assistant} \n{2}), and Revert then takes out only the text. All of this changes only what the editor shows, and only \ui{Save} or \ui{Save As} writes your files.
+
+In a project of several files, each card belongs to the file and the language it was made in. With another file open, or the other language, the card names its file, and \ui{Switch there} goes back to accept it. A card whose text changed meanwhile so that its place is gone says so and cannot be accepted. While a card is accepted or reverted, opening another file or swapping languages waits for it. When a figure inserted in a section needs packages the main file's preamble lacks, the check adds them to its copy only, and the main file stays as it is. The card names the lines, which you add to the preamble of the main file yourself.
 
 \shot{a-smart}{(1) Accept}
 \shot{a-smart-done}{(1) Repaired to compile, (2) the changes made to compile, (3) the lines added to the preamble}
@@ -369,6 +514,18 @@ In a project of several files, each card belongs to the file and the language it
 When the document does not compile, choose \ui{Fix} (\fig{a-fix} \n{1}) and click \ui{Run}. The box can stay empty or name the problem to fix. BiWrite compiles the whole document and gives TeX's errors with their lines to the model, the model proposes changes, and BiWrite compiles the changed text again, for at most three rounds. The card says how many errors there were and whether the changes make the document compile \n{2}, and lists each change by its line \n{3}. \ui{Accept} \n{4} applies them, and \ui{Revert} takes them back. The changes go into the editor only, and no file is saved. With a section open, only that file's errors go to the model. The errors of the project's other files are listed apart on the card. A click on a file opens it at the error, and \ui{Fix} can then run there.
 
 \shot{a-fix}{(1) Fix, (2) the summary, (3) the changes by line, (4) Accept}
+
+\subsection{Fix translated PDF}
+\label{sec:zhfix}
+When the English PDF compiles and the Chinese one does not, the fault usually lies in the translation, such as a \texttt{\&} that is not escaped. Click \ui{Diagnose \& fix translation} above the Chinese PDF (\fig{l-zh} \n{4}), or choose \ui{Fix translated PDF} in the writing assistant. BiWrite compiles the translation in the cache folder, gives the errors that the translation causes to the model and compiles again to verify the changes, for at most three rounds.
+\begin{enumerate}
+\item The card first gives the result of the verification (\fig{a-mirror} \n{1}) and the cause of the errors \n{2}.
+\item \n{3} lists the changes to the translation, each with its own tick box. A click on the name of a paragraph goes to it, and \ui{Source} shows its English. \ui{Math \& citations intact} means that no formula or citation changed.
+\item \ui{Apply selected \& rebuild PDF} \n{4} applies the ticked changes and builds the Chinese PDF again. \ui{Revert} brings the earlier translation back.
+\end{enumerate}
+Errors that the source itself has are listed apart and are not changed. \ui{Fix} is there for them. Preamble settings that a repair needs are used only to build and export the translation and never go into the source file. The left side has to show the paper's own language. While you edit the Chinese of an English paper, swap back to English first.
+
+\shot{a-mirror}{(1) The result of the verification, (2) the cause, (3) the changes to the translation, (4) apply and build again}
 
 \subsection{Questions}
 An answer appears in the card (\fig{a-ask} \n{1}), with a box for a follow-up question \n{2}. A question card has no \ui{Accept} or \ui{Discard}. \ui{Delete} takes it off the list, and \ui{Keep} folds it to read later. Writing new paragraphs and figures are shown in Section~\ref{sec:flow}, steps 3 and 5.
@@ -395,7 +552,7 @@ Folder & What goes there & How BiWrite uses it \\
 \texttt{domain/} & Your papers, as LaTeX sources (a folder each), Word, PDF, \texttt{.md} or \texttt{.txt} & References under \ui{+ Materials}. A LaTeX paper of several files is read through its main file \\
 \texttt{general/} & Grant proposals and reports & The same \\
 \texttt{figures/} & Figures you like, as PNG, JPEG, SVG, PDF or PPTX & Reference images under \ui{+ Materials}, to trace or take the style of. PPTX needs LibreOffice \\
-\texttt{icons/} & SVG icons, or PPTX files holding SVG icons & Icons of PowerPoint diagrams. An SVG file is named by its file name, an icon in a PPTX by the picture's alternative text, and one without alternative text is left out (Settings shows how many) \\
+\texttt{icons/} & SVG icons, or PPTX files holding SVG icons & Icons of PowerPoint diagrams. The meaning of an SVG icon is read from its file name, and that of an icon in a PPTX from the alternative text of the picture. An icon without it is left out (Settings shows how many) \\
 \texttt{ppt/} & Talks and posters & Not used \\
 \bottomrule
 \end{tabularx}
@@ -403,14 +560,14 @@ Folder & What goes there & How BiWrite uses it \\
 
 \section{Request log}
 \label{sec:log}
-The log button at the right of the toolbar (\cmdkey\shiftkey L) opens the request log (\fig{g-log}). \n{1} filters the records, pauses recording, clears the log and opens the log file. Above the table, each purpose shows its count, and a click shows only its requests (another click shows them all). Each row of the table \n{2} is one request, with the model, reasoning effort and service tier that were sent and the ones the server declared, marked where they differ. A click on a row shows its details (\fig{g-details} \n{1}): the HTTP status, time to the first token, duration, input and output tokens (cached and reasoning tokens included), the key used (its name and last characters), and notes on retries and failover, followed by the system prompt, the message sent and the reply, each kept up to 20,000 characters. The log stays on this computer and never holds keys.
+The log button at the right of the toolbar (\cmdkey\shiftkey L) opens the request log (\fig{g-log}). \n{1} filters the records, pauses recording, clears the log and opens the log file. \n{2} counts the requests of each purpose, and a click on one shows only its requests (another click shows them all). Each row of the table \n{3} is one request, with the model, reasoning effort and service tier that were sent and the ones the server declared, marked where they differ. A click on a row shows its details (\fig{g-details} \n{1}): the HTTP status, time to the first token, duration, input and output tokens (cached and reasoning tokens included), the key used (its name and last characters), and notes on retries and failover. Below them are the system prompt, the message sent and the reply, each kept up to 20,000 characters. The log stays on this computer and never holds a full key.
 
-\shot[0.8]{g-log}{(1) Filters and actions, (2) the requests}
+\shot[0.8]{g-log}{(1) Filters and actions, (2) filter by purpose, (3) the requests}
 \shot[0.95]{g-details}{(1) The details of one request}
 
 \section{Updates}
 \label{sec:update}
-In Settings, under \ui{Updates}, \ui{Show versions} (\fig{u-list} \n{1}) lists every release on GitHub with its notes \n{2}, older versions and pre-releases (branch builds) included. Pick a version and click \ui{Install} \n{3}. BiWrite downloads the installer and checks it against the SHA-256 that GitHub reports. On macOS, \ui{Restart now} (\fig{u-done} \n{1}) starts the new version. On Windows, the installer runs after BiWrite quits. At startup, BiWrite looks for a newer release and says so in the status bar, which can be turned off.
+In Settings, under \ui{Updates}, \ui{Show versions} (\fig{u-list} \n{1}) lists every release on GitHub with its notes \n{2}, older versions and pre-releases (branch builds) included. Pick a version and click \ui{Install} \n{3}. BiWrite downloads the installer and checks it against the SHA-256 that GitHub reports. On macOS, \ui{Restart now} (\fig{u-done} \n{1}) starts the new version. On Windows, the installer runs after BiWrite quits. At startup, BiWrite looks for a newer release and says so in the status bar. \ui{Look for a newer version at startup} in Settings turns this off.
 
 \shot{u-list}{(1) Show versions, (2) the releases, (3) Install}
 \shot{u-done}{(1) Restart after the installation}
@@ -454,14 +611,27 @@ The built-in \ui{Mock} provider works offline and returns each paragraph reverse
 \subsection{Add a provider}
 \begin{enumerate}
 \item Open \ui{Settings} (\cmdkey ,). \n{1} lists the providers, and the radio button selects the one that translates (\fig{c-add}).
-\item Choose \ui{+ Add provider…} at \n{2} and pick a preset.
-\item In the provider's form (\fig{c-form}), check the base URL, the model and the API type \n{1}, and choose the reasoning effort and service tier \n{2} where the API takes them.
-\item Paste the key and click \ui{Add provider}. Keys are kept in a file of BiWrite's settings folder that only your account can read, are never uploaded, and are never shown again. Starting or updating BiWrite asks for no keychain password. Unticking \ui{Keep API keys on this computer, without the keychain} in Settings moves them to the system keychain (the Credential Manager on Windows). \ui{Manage keys…} \n{3} manages them later.
-\item \ui{Test} \n{4} asks the model a small question drawn at random and shows the question with its answer. \ui{Test} on a key of the pool does the same.
+\item Choose \ui{+ Add provider…} at \n{2} and pick a preset. With ccauth installed, \n{3} imports several providers at once (Section~\ref{sec:ccauth}).
+\item In the provider's form (\fig{c-form}), check the API type \n{1}, the base URL and the model \n{2}. Type the model's name, or save the key first (step 4) and then pick the model from the provider's own list with \ui{List models} \n{3}. Choose the reasoning effort and service tier \n{4} where the API takes them.
+\item Paste the key and click \ui{Add provider}. Keys are kept in a file of BiWrite's settings folder that only your account can read, are sent to this provider only, and are never shown again. Unticking \ui{Keep API keys on this computer, without the keychain} in the \ui{Window} section of Settings moves them to the system keychain (the Credential Manager on Windows), and the system may then ask for the keychain password when BiWrite starts or is updated. \ui{Manage keys…} \n{5} manages them later.
+\item \ui{Test} \n{6} asks the model a small question drawn at random and shows the question with its answer. \ui{Test} on a key of the pool does the same. BiWrite sends a test request only when you click \ui{Test} and never checks providers by itself.
 \end{enumerate}
 
-\shot{c-add}{(1) The providers, (2) add a provider}
-\shot{c-form}{The provider's form: (1) API type and temperature, (2) reasoning effort and service tier, (3) Manage keys, (4) Test}
+\shot{c-add}{(1) The providers, (2) add a provider, (3) import from ccauth}
+\shot{c-form}{The provider's form: (1) API type and temperature, (2) the model, (3) List models, (4) reasoning effort and service tier, (5) Manage keys, (6) Test}
+
+\subsection{Import from ccauth}
+\label{sec:ccauth}
+ccauth is an open-source manager for API accounts on macOS and Windows. It keeps the address and key of each site in one place and checks which models are available. Install it from \url{https://github.com/qzkinhit/ccauth/releases/latest} and add your sites there, and BiWrite can import several providers at once.
+\begin{enumerate}
+\item Click \ui{Import from ccauth} in Settings (\fig{c-add} \n{3}).
+\item The list starts with the models that ccauth's last check found available (\fig{c-ccauth} \n{1}), all ticked. Untick the ones you do not need. The other models are folded at \n{2} and can be ticked by hand.
+\item After a new check in ccauth, \ui{Rescan} \n{3} updates the list.
+\item Click \ui{Import} \n{4}. The ticked rows are saved as they are, and no request goes to a site.
+\end{enumerate}
+Some sites answer only a client they name, such as the official Codex. They cannot be used in BiWrite and are not listed, and neither are sites whose checks are turned off in ccauth. Sites with the same address, API type and model become one provider with their keys in one pool. Your existing providers and current choices stay as they are. Without ccauth on this computer, \ui{Choose export file} reads a file that ccauth exported on another one.
+
+\shot{c-ccauth}{(1) Models found available, (2) the other models, (3) Rescan, (4) Import}
 
 \subsection{Third-party APIs}
 A third-party service is set up like any other provider. Its preset sets the API type, the address, the model, the reasoning effort, the service tier, the requests per key and the retries. Paste one or more keys and save. A service without a preset takes the address, model and API type from the provider's documentation. The request log shows the reasoning effort and service tier the server reports back, so you can check that a third-party service honours them.
@@ -469,20 +639,20 @@ A third-party service is set up like any other provider. Its preset sets the API
 \subsection{Key pools}
 A provider can hold several keys, a pool. \ui{Manage keys…} in the provider's form opens it (\fig{c-keys}).
 \begin{itemize}
-\item \n{1} lists the keys. Give each a name. The table shows only the last characters of a key, its state and its requests in flight. Each request goes to the least busy ready key. A key hitting a rate limit cools down and the request moves to another key, and a rejected key is set aside.
+\item \n{1} lists the keys. You can give each a name. The table shows only the last characters of a key, its state and its requests in flight. Each request goes to the least busy ready key. A key hitting a rate limit cools down and the request moves to another key, and a rejected key is set aside.
 \item \n{2} sets the requests per key, as many as the provider allows, and the retries.
 \item \n{3} takes new keys: one per line, or a name on one line and its key on the next, or \ui{name: key}. \ui{Add keys} adds them to the pool.
-\item \n{4} \ui{Import from file…} and \ui{Export to file…}: the export saves the names and keys to a text file to move them to another computer or share them with a colleague, and the import adds the keys of such a file. The keys go to the file without passing through the window. The file holds the keys in plain text, so share it only with people you trust.
+\item \n{4} \ui{Import from file…} and \ui{Export to file…}: the export saves the names and keys to a text file to move them to another computer or share them with a colleague, and the import adds the keys of such a file. The keys go straight to the file and are not shown in the window. The file holds the keys in plain text, so share it only with people you trust.
 \end{itemize}
 
 \shot[0.8]{c-keys}{The key pool: (1) the keys, (2) requests per key and retries, (3) new keys, (4) import from and export to a file}
 
-\ui{New key} on a key's row (\fig{c-keyswap} \n{1}) replaces that key with a new one, under the same name and in the same place of the pool. Paste the new key into the box \n{2} and click \ui{Save} \n{3}. It takes one key at a time, and not one the pool already has. Use it after creating a new key for the same account in the provider's console, to replace an old key that stopped working or has never been answered. \ui{Ignore} beside it sets the key aside: it takes no request, shows as \ui{ignored}, and the parallel requests count the other keys only. \ui{Use again} takes it back.
+\ui{New key} on a key's row (\fig{c-keyswap} \n{1}) replaces that key with a new one, under the same name and in the same place of the pool. Paste the new key into the box \n{2} and click \ui{Save} \n{3}. It takes one key at a time, and not one the pool already has. Use it after creating a new key for the same account in the provider's console, to replace an old key that stopped working or gets no response. \ui{Ignore} beside it sets the key aside. It takes no request and shows as \ui{ignored}, and \ui{Use again} takes it back. With \ui{Use the whole key pool} ticked (Section~\ref{sec:pacing}), the parallel requests count the other keys only.
 
 \shot[0.8]{c-keyswap}{(1) New key, (2) the new key, (3) Save}
 
 \subsection{Separate models for translation and writing}
-The \ui{Writing assistant} section of Settings (\fig{c-assistant} \n{1}) picks the model for polishing, edits and questions. A cheap, fast model can translate while a stronger one writes. \ui{Same as translation} uses one provider for both.
+The \ui{Writing assistant} section of Settings (\fig{c-assistant} \n{1}) picks the model for every task of the writing assistant. A cheap, fast model can translate while a stronger one writes. \ui{Same as translation} uses one provider for both.
 
 \shot{c-assistant}{(1) The model of the writing assistant, (2) Accept and Revert with the model's help}
 
@@ -498,26 +668,40 @@ The \ui{Requests} section (\fig{c-pacing}) controls how many requests reach the 
 
 \shot{c-pacing}{(1) Wait after an edit, (2) paragraphs per request, (3) parallel requests, (4) follow the key pool}
 
+\subsection{Note for the translator and system prompt}
+\label{sec:prompt}
+\ui{Note for the translator} in the \ui{This document} section (\fig{c-note} \n{1}) belongs to the open file. Use it for the subject of the paper or the tone of the translation. It is sent with every paragraph of the file.
+
+\shot{c-note}{(1) The note for the translator}
+
+The \ui{System prompt} section (\fig{c-prompt}) holds the prompts used for translation. \n{1} picks the direction, each with a prompt of its own. Edit it at \n{2} and click \ui{Save} \n{3}. \ui{Default} restores the prompt that comes with BiWrite, and \ui{Show files} shows the folder of the prompts. BiWrite adds the paragraph, its context, the glossary and the note itself. Translations in the cache stay as they are, and the \ui{All} menu translates them again when needed.
+
+\shot{c-prompt}{(1) The direction, (2) the prompt, (3) save, restore the default, show the files}
+
 \subsection{Interface language}
 \ui{Language} at the top of Settings (\fig{c-language} \n{1}) switches the interface between English and Chinese. Translation directions do not change.
 
 \shot{c-language}{(1) The interface language}
 
-\subsection{Closing the window and the tray}
+\subsection{Windows, the tray and where keys are kept}
 \label{sec:tray}
-In the \ui{Window} section of Settings (\fig{s-tray} \n{1}), \ui{Closing the window hides BiWrite in the tray} is on by default. Closed, the window hides and BiWrite keeps running with the open document, and translations and assistant jobs go on. The BiWrite icon in the menu bar (macOS) or the notification area (Windows) offers \ui{Show BiWrite} and \ui{Quit BiWrite}, and on macOS the Dock icon brings the window back too. Quitting with unsaved changes asks first. Turned off, closing the window quits BiWrite.
+The \ui{Window} section of Settings (\fig{s-tray}) holds the text size \n{1}, whether figures and tables open in windows of their own (\n{3}, see Section~\ref{sec:exhibit}) and where keys are kept \n{4}.
 
-\shot{s-tray}{(1) Closing the window hides BiWrite in the tray}
+\ui{Closing the window hides BiWrite in the tray} \n{2} is on by default. When the last window is closed, it hides and BiWrite keeps running with the open document, and translations and assistant jobs go on. The BiWrite icon in the menu bar (macOS) or the notification area (Windows) offers \ui{Show BiWrite} and \ui{Quit BiWrite}, and on macOS the Dock icon brings the window back too. Quitting with unsaved changes asks first. Turned off, closing the window quits BiWrite.
+
+\shot{s-tray}{(1) Text size, (2) closing the window hides BiWrite in the tray, (3) figures and tables in windows of their own, (4) keys kept on this computer}
 
 \section{Keyboard shortcuts}
 \begin{center}
 \begin{tabularx}{0.82\linewidth}{@{}lX@{}}
 \toprule
-macOS (Ctrl for \cmdkey and Alt for \optkey on Windows) & Action \\
+macOS (Ctrl for \cmdkey{} and Alt for \optkey{} on Windows) & Action \\
 \midrule
 \cmdkey O & Open a file \\
+\cmdkey\shiftkey N & New window \\
+\cmdkey\shiftkey E & Open or close the sidebar \\
 \cmdkey S / \cmdkey\shiftkey S & Save / Save As \\
-\cmdkey B & Compile the PDF on show \\
+\cmdkey B & Compile the PDF shown \\
 \cmdkey\optkey J & Find the cursor in the translation or the PDF \\
 \cmdkey J & Open or close the writing assistant \\
 \cmdkey\shiftkey P & Polish the paragraph at the cursor \\
@@ -537,9 +721,21 @@ macOS (Ctrl for \cmdkey and Alt for \optkey on Windows) & Action \\
 
 \paragraph{The build failed or the PDF is old.} Read the problem list above the PDF and click an error to reach its line. For a failure without a log, \ui{Console output} shows the tools' output. A build stops after five minutes.
 
+\paragraph{The English PDF compiles and the Chinese one does not.} Click \ui{Diagnose \& fix translation} above the Chinese PDF (Section~\ref{sec:zhfix}).
+
+\paragraph{The toolbar shows no list of files.} The list and the files of the sidebar come from the paper's folder. A paper with a single \texttt{.tex} file has nothing to choose from. \ui{Open LaTeX folder…} under \ui{New} opens the paper's folder and shows which main file BiWrite finds.
+
+\paragraph{Files are missing from the sidebar.} \ui{Paper only} hides backups, build files and files the paper does not use. Untick it to see every file.
+
+\paragraph{A table in the outline is not found in the PDF.} Tables are taken from the built PDF, and one added since the last build is not in it. Press \cmdkey B and click the table again.
+
+\paragraph{An imported template has no paper that compiles.} The package holds only \texttt{.cls} or \texttt{.sty} files. Download the one with an example paper. When an archive cannot be opened, unpack it and use \ui{Import folder…}.
+
+\paragraph{A site is missing from the ccauth import.} Check its models in ccauth, then click \ui{Rescan}. Models not checked or found unavailable are folded below the list and can be ticked by hand. Sites that answer only a client they name are not listed.
+
 \paragraph{A click in the PDF does nothing.} Every PDF that BiWrite builds has SyncTeX data. A click on an image or empty space shows that it has no source line.
 
-\paragraph{A click says the PDF is being built again.} After pairing or unpairing a translation, or swapping languages without a pair, the PDF built before no longer matches the text on the left, and the PDF tab says it is from before the change. A click or the cursor then builds that PDF again first, without saving any file. Click once more when it is ready.
+\paragraph{A click says the PDF is being built again.} After pairing or unpairing a translation, or swapping languages without a pair, the PDF built before no longer matches the text on the left, and the PDF tab says it is from before the change. Clicking in the PDF, or finding the cursor in it, then builds that PDF again first, without saving any file. Click once more when it is ready.
 
 \paragraph{The swap button keeps waiting.} Some paragraphs are still being translated or failed. Click \ui{Retry} on a failed paragraph or choose \ui{Continue with the rest} in the \ui{All} menu, or click the swap button again to swap at once.
 
@@ -549,7 +745,7 @@ macOS (Ctrl for \cmdkey and Alt for \optkey on Windows) & Action \\
 
 \paragraph{A PowerPoint diagram has no PDF.} Turning a PowerPoint diagram into a PDF needs LibreOffice. Install it and make the figure again, or open the PowerPoint file in PowerPoint and export a PDF of the same name into the same folder.
 
-\paragraph{Icons of the materials folder are not used.} An SVG file is named by its file name, so name it by what it shows, such as \texttt{data-pool.svg}. An icon in a PPTX needs its alternative text, set in PowerPoint. The \ui{My materials} section of Settings shows how many icons lack one.
+\paragraph{Icons of the materials folder are not used.} The meaning of an SVG icon is read from its file name, so name the file by what it shows, such as \texttt{data-pool.svg}. An icon in a PPTX needs its alternative text, set in PowerPoint. The \ui{My materials} section of Settings shows how many icons lack one.
 
 \paragraph{Where did BiWrite go after closing the window?} It hides in the tray and keeps running. The BiWrite icon in the menu bar or notification area brings the window back, and the \ui{Window} section of Settings turns this off (Section~\ref{sec:tray}).
 
