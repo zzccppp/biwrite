@@ -554,7 +554,7 @@
 
   <div class="field">
     <span class="label">
-      {t("provider.keys")}{#if provider.keyCount > 0}&nbsp;· {t("keys.inKeychain", { n: provider.keyCount })}{/if}
+      {t("provider.keys")}{#if provider.keyCount > 0}&nbsp;· {t("keys.saved", { n: provider.keyCount })}{/if}
     </span>
     {#if !isNew && provider.keyCount > 0}
       <div class="row">

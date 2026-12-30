@@ -140,7 +140,7 @@ export const messages = {
   "keys.count.one": { en: "1 key", zh: "1 个密钥" },
   "keys.count.many": { en: "{n} keys", zh: "{n} 个密钥" },
   "keys.manage": { en: "Manage keys…", zh: "管理号池…" },
-  "keys.inKeychain": { en: "{n} in the keychain", zh: "钥匙串中有 {n} 个" },
+  "keys.saved": { en: "{n} saved", zh: "已保存 {n} 个" },
   "keys.perKey": { en: "Requests per key", zh: "每个密钥的并发" },
   "keys.unlimited": { en: "No limit", zh: "不限" },
   "keys.retries": { en: "Request retries", zh: "请求失败重试次数" },

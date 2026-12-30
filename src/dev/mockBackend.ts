@@ -84,6 +84,11 @@ const FIXCLEAN = PARAMS.has("fixclean");
 const LEFTOUT = PARAMS.has("leftout");
 /** No LibreOffice: a PowerPoint figure comes as its drawing (?nolo). */
 const NOLO = PARAMS.has("nolo");
+/** `clean`: the sample paper with its figure and references, so that it
+ * compiles without an error (dev/sample-clean.pdf, dev/prompt-graph.pdf). */
+const CLEAN = PARAMS.has("clean");
+const language = () => (localStorage.getItem("biwrite.lang") === "zh" ? "zh" : "en");
+const pdfOf = (zh: boolean) => `/dev/sample${CLEAN ? "-clean" : ""}${zh ? "-zh" : ""}.pdf`;
 /** A provider of no particular service, for the user guide's pictures. */
 const NEUTRAL = PARAMS.has("neutral");
 const RELAY = NEUTRAL
@@ -357,7 +362,7 @@ const state = {
     closeToTray: true,
     keysInFile: true,
     assistedApply: true,
-    version: "0.2.30",
+    version: "0.2.41",
   } as SettingsView,
   records: [] as RequestRecord[],
   /** Translations the assistant handed over (for UI tests). */
@@ -366,6 +371,8 @@ const state = {
   lastAssist: null as Record<string, unknown> | null,
   testedKeys: [] as string[],
   testedProviders: [] as string[],
+  /** What the repairs of the translated PDF applied and took back. */
+  mirrorFixes: [] as unknown[],
   /** The preamble lines each smart revert was asked to check. */
   tidies: [] as string[],
   /** Reference images and papers taken from the materials folder. */
@@ -387,6 +394,8 @@ function layout(text: string): SegmentLayout[] {
 }
 
 function fakeChinese(source: string): string {
+  // No prose, nothing to translate.
+  if (/^\\begin\{document\}\s*\\maketitle\s*$/.test(source) || /^(%.*\n|\\(input|include)\{.*\}\n?)+$/.test(`${source}\n`)) return source;
   return `（译文）${source.slice(0, 40)}……`;
 }
 
@@ -618,13 +627,17 @@ function seedRecords(): void {
     }),
     fakeRecord({ state: "in_flight", durationMs: null, firstTokenMs: null, httpStatus: null, response: { model: null, effort: null, serviceTier: null }, usage: { inputTokens: null, cachedTokens: null, outputTokens: null, reasoningTokens: null } }),
   ];
-  // `logpurposes`: tests too.
+  // `logrows=N`: at least N records. `logpurposes`: tests too.
+  for (let n = Number(PARAMS.get("logrows") ?? 0) - state.records.length; n > 0; n--) state.records.push(fakeRecord());
   if (PARAMS.has("logpurposes")) {
     state.records.push(fakeRecord({ purpose: "test" }), fakeRecord({ purpose: "test" }), fakeRecord({ purpose: "test" }));
   }
 }
 
 let nextJob = 1;
+/** The translation of the whole paper under way. */
+let projectRun: { projectDir: string; direction: string; status: string; totalFiles: number; completedFiles: number; totalSegments: number; completedSegments: number; cachedSegments: number; failedSegments: number; currentFile: string | null; failedFiles: unknown[] } | null = null;
+let projectTimer = 0;
 
 /** Paragraph (blank-line separated) around `pos`, as [from, to). */
 function paragraphAround(text: string, pos: number): [number, number] {
@@ -660,6 +673,26 @@ const POLISHED: Record<string, { revision: string; translation: string; zh: stri
   },
 };
 
+/** `clean`: answers that fit the sample paper, for pictures of the app. */
+function sensible(action: string, original: string, instruction: string): (typeof POLISHED)[string] | null {
+  const asked = "We answer this question affirmatively.";
+  if (!original.includes(asked)) return null;
+  if (action === "mirror")
+    return {
+      revision: original.replace("threefold", "fourfold"),
+      translation: instruction,
+      zh: ["贡献的个数由三改为四，其余文字不变。"],
+      en: ["The number of contributions is four instead of three; nothing else changes."],
+    };
+  const all = original !== asked;
+  return {
+    revision: original.replace(asked, "We show that the answer is yes."),
+    translation: all ? "我们证明答案是肯定的。我们的贡献有三个方面……" : "我们证明答案是肯定的。",
+    zh: ["直接给出上一段问题的答案，删去 affirmatively。", "论断不变，没有新增内容。"],
+    en: ["States the answer to the question above directly, without “affirmatively”.", "The claim is unchanged and nothing is added."],
+  };
+}
+
 /** What the stand-in writes for "Write": two paragraphs and their Chinese. */
 const WRITTEN = {
   revision:
@@ -679,7 +712,7 @@ Data cleaning is a crucial step in the data analysis pipeline. Real-world tables
 We present UniClean, a cleaning system that composes operators into a pipeline and decides which operator to apply to each record.`;
 
 const TABLE =
-  "\\begin{table}[t]\n  \\centering\n  \\caption{Accuracy on four benchmarks (\\%).}\n  \\label{tab:accuracy}\n  \\begin{tabular}{lrrrr}\n    \\toprule\n    Method & Cora & CiteSeer & PubMed & arXiv \\\\\n    \\midrule\n    Fine-tuned GNN & 81.5 & 70.3 & 79.0 & 71.7 \\\\\n    Prompt graph (ours) & 80.9 & 69.8 & 78.6 & 70.9 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}";
+  "\\begin{table}[t]\n  \\centering\n  \\caption{Accuracy on four benchmarks (\\%).}\n  \\label{tab:accuracy}\n  \\begin{tabular}{lrrrr}\n    \\toprule\n    Method & Cora & CiteSeer & PubMed & arXiv \\\\\n    \\midrule\n    Fine-tuning & 71.2 & 63.5 & 70.1 & 55.4 \\\\\n    Ours (in-context) & 70.8 & 64.1 & 69.7 & 56.0 \\\\\n    \\bottomrule\n  \\end{tabular}\n\\end{table}";
 
 /** What a diagram of the paired runs shows. */
 const FIGURE_NOTES = {
@@ -687,8 +720,8 @@ const FIGURE_NOTES = {
   en: ["Two boxes for the faulty run and its paired run, with an arrow for their difference."],
 };
 const TABLE_NOTES = {
-  zh: ["三线表，两行方法对比四个基准，数值取自第 5 节。"],
-  en: ["A booktabs table: two methods on four benchmarks, numbers from Section 5."],
+  zh: ["三线表，两行方法对比四个基准，数值取自第 4 节。"],
+  en: ["A booktabs table: two methods on four benchmarks, numbers from Section 4."],
 };
 
 const TIKZ =
@@ -746,10 +779,10 @@ let TEMPLATES: TemplateView[] = [
 ];
 
 const RELEASES = [
-  { tag: "v0.2.0", name: "BiWrite 0.2.0", version: "0.2.0", prerelease: false, date: "2026-10-10", notes: "LaTeX PDF view with SyncTeX, paper templates, writing assistant, key pools, request log, updates.", relation: "newer", asset: { name: "BiWrite_0.2.0_universal.dmg", size: 24_800_000, sha256: "9f2c" } },
-  { tag: "v0.2.0-beta.1", name: "BiWrite 0.2.0 beta 1 (feat/v0.2)", version: "0.2.0-beta.1", prerelease: true, date: "2026-10-10", notes: "Branch build of feat/v0.2.", relation: "newer", asset: { name: "BiWrite_0.2.0-beta.1_universal.dmg", size: 24_700_000, sha256: "1a2b" } },
-  { tag: "v0.1.1", name: "BiWrite 0.1.1", version: "0.1.1", prerelease: false, date: "2026-10-09", notes: "Formatted translation pane, logs, cache management.", relation: "current", asset: { name: "BiWrite_0.1.1_universal.dmg", size: 9_600_000, sha256: null } },
-  { tag: "v0.1.0", name: "BiWrite 0.1.0", version: "0.1.0", prerelease: false, date: "2026-10-09", notes: "First release.", relation: "older", asset: { name: "BiWrite_0.1.0_universal.dmg", size: 9_500_000, sha256: null } },
+  { tag: "v0.2.42", name: "BiWrite 0.2.42", version: "0.2.42", prerelease: false, date: "2026-12-30", notes: "The request log gives its height to the table.", relation: "newer", asset: { name: "BiWrite_0.2.42_universal.dmg", size: 24_800_000, sha256: "a4f1…" } },
+  { tag: "v0.2.42-beta.1", name: "BiWrite 0.2.42 beta 1", version: "0.2.42-beta.1", prerelease: true, date: "2026-12-30", notes: "Branch build.", relation: "newer", asset: { name: "BiWrite_0.2.42-beta.1_universal.dmg", size: 24_800_000, sha256: "9e01…" } },
+  { tag: "v0.2.41", name: "BiWrite 0.2.41", version: "0.2.41", prerelease: false, date: "2026-12-30", notes: "Templates of any venue, imported from the official package.", relation: "current", asset: { name: "BiWrite_0.2.41_universal.dmg", size: 24_800_000, sha256: null } },
+  { tag: "v0.2.40", name: "BiWrite 0.2.40", version: "0.2.40", prerelease: false, date: "2026-12-30", notes: "Figures and tables side by side, and the outline in either language.", relation: "older", asset: { name: "BiWrite_0.2.40_universal.dmg", size: 24_700_000, sha256: null } },
 ];
 
 let mockScan = 0;
@@ -760,7 +793,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
   update_progress: () => updateProgress,
   list_releases: async () => {
     await wait(500);
-    return { current: "0.1.1", releases: RELEASES };
+    return { current: "0.2.41", releases: RELEASES };
   },
   install_release: async (a) => {
     const release = RELEASES.find((r) => r.tag === a.tag)!;
@@ -847,12 +880,16 @@ const handlers: Record<string, (args: Args) => unknown> = {
     const lang = ask.other === undefined ? edited : edited === "zh" ? "en" : "zh";
     if (ask.kind === "float" && PARAMS.has("unbuilt") && !built[lang]) return { here: null, needsPdf: true };
     state.shownExhibits.push(ask.title ?? ask.file);
-    state.exhibit = exhibitOf(ask.kind === "file" ? (ask.file.endsWith(".pdf") ? "pages" : "image") : "table", ask.title ?? ask.file);
+    state.exhibit = exhibitOf(ask.kind === "file" ? (ask.file.endsWith(".pdf") ? "pages" : "image") : CLEAN && /prompt graph|提示图/.test(ask.title ?? "") ? "figure" : "table", ask.title ?? ask.file);
     return { here: popout ? null : state.exhibit, needsPdf: false };
   },
-  exhibit_get: () => (state.exhibit ??= VIEW ? exhibitOf(VIEW, VIEW === "table-zh" ? "留出类别上的少样本节点分类准确率（%）。" : "Few-shot node classification accuracy (%) on held-out classes.") : null),
+  exhibit_get: () => (state.exhibit ??= VIEW ? exhibitOf(VIEW, EXHIBITS[VIEW] ?? EXHIBITS.table) : null),
   exhibit_data: async () => {
-    if (state.exhibit?.parts[0].mime === "application/pdf") return (await fetch(VIEW === "table-zh" ? "/dev/sample-zh.pdf" : "/dev/sample.pdf")).arrayBuffer();
+    if (state.exhibit?.parts[0].mime === "application/pdf") {
+      const zh = VIEW ? VIEW.endsWith("-zh") : /[\u4e00-\u9fff]/.test(state.exhibit.title);
+      const figure = CLEAN && state.exhibit.parts[0].boxes.length === 0;
+      return (await fetch(figure ? `/dev/prompt-graph${zh ? "-zh" : ""}.pdf` : pdfOf(zh))).arrayBuffer();
+    }
     const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='420' height='260'><rect width='420' height='260' fill='#eef'/><circle cx='210' cy='130' r='90' fill='#2b4a8b'/></svg>";
     return new TextEncoder().encode(svg).buffer;
   },
@@ -901,10 +938,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
     return {
       id: nextBuild++,
       lang: zh ? "zh" : "en",
-      outcome: "errors",
+      outcome: CLEAN ? "ok" : "errors",
       hasPdf: true,
       stale: false,
-      issues: [
+      issues: CLEAN ? [] : [
         { severity: "error", file: "paper.tex", line: 45, message: "Package pdftex.def Error: File `figures/prompt_graph.pdf' not found: using draft setting.", here: true },
         { severity: "warning", file: null, line: 23, message: "Citation `kipf2017gcn' on page 1 undefined on input line 23.", here: true },
         { severity: "warning", file: null, line: 26, message: "Reference `sec:experiments' on page 1 undefined on input line 26.", here: true },
@@ -914,7 +951,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
       tool: zh ? "latexmk -xelatex" : "latexmk -pdf",
       engine: zh ? "xelatex" : "pdflatex",
       root: "paper.tex",
-      untranslated: zh ? 2 : 0,
+      untranslated: zh && !CLEAN ? 2 : 0,
       output: "",
       projectRc: PARAMS.has("rc") ? "latexmkrc" : null,
       unsavedLeftOut: LEFTOUT,
@@ -1156,7 +1193,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
   set_tray_language: () => null,
   latex_pdf: async (a) => {
     state.pdfReads[a.lang === "zh" ? "zh" : "en"]++;
-    return (await fetch(a.lang === "zh" ? "/dev/sample-zh.pdf" : "/dev/sample.pdf")).arrayBuffer();
+    return (await fetch(pdfOf(a.lang === "zh"))).arrayBuffer();
   },
   latex_reveal_pdf: () => null,
   latex_save_pdf: () => "/Users/me/papers/gnn-icl/paper.pdf",
@@ -1208,7 +1245,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
     const insert = req.action === "figure" || req.action === "write";
     if (insert) from = to;
     const original = insert ? req.text.slice(...paragraphAround(req.text, req.from)) : req.text.slice(from, to);
-    const p = POLISHED.default;
+    const p = (CLEAN && sensible(req.action, original, req.instruction)) || POLISHED.default;
     const revision =
       asFile
         ? figureEnvironment(req.figure ?? "")
@@ -1249,7 +1286,11 @@ const handlers: Record<string, (args: Args) => unknown> = {
           req.action === "ask" ? [] : req.action === "write" ? WRITTEN.en : req.action === "figure" ? (asFile || FIGCOLOR ? FIGURE_NOTES : TABLE_NOTES).en : p.en,
         answer:
           req.action === "ask"
-            ? "第二句的“seems important”没有给出依据。建议改为指向结果的陈述，例如写明消息传递带来的准确率提升，并引用对应的表。"
+            ? CLEAN
+              ? language() === "zh"
+                ? "有支撑。表 1 给出 Cora、CiteSeer、PubMed 和 ogbn-arxiv 上的准确率，与微调的差距都不超过 0.6 个百分点，和引言的说法一致。表中没有标准差，建议补充多次运行的结果。"
+                : "Yes. Table 1 gives the accuracy on Cora, CiteSeer, PubMed and ogbn-arxiv, and each is within 0.6 points of fine-tuning, as the introduction says. The table has no standard deviations, so results over several runs would strengthen the claim."
+              : "第二句的“seems important”没有给出依据。建议改为指向结果的陈述，例如写明消息传递带来的准确率提升，并引用对应的表。"
             : null,
         removed: [],
         repeated: [],
@@ -1332,6 +1373,127 @@ const handlers: Record<string, (args: Args) => unknown> = {
       model: `${RELAY.name} · ${RELAY.model}`,
       skill: "",
     };
+  },
+  // The Chinese PDF does not compile: one translated paragraph has a bare &.
+  assist_fix_mirror: (a) => {
+    const req = a.request as { text: string; document: number; instruction: string };
+    state.lastAssist = clone({ action: "fix_mirror", ...req }) as Record<string, unknown>;
+    const id = nextJob++;
+    const original = req.text.split(/\n{2,}/).find((x) => x.includes("shows that in-context prediction")) ?? "";
+    const good = "表~\\ref{tab:main} 表明，上下文预测 \\& 微调的准确率相近，且无需任何梯度更新。";
+    const bad = good.replace("\\&", "&");
+    emitLater(150, { kind: "stage", id, fixing: false, round: 0 });
+    if (!FIXCLEAN) emitLater(500, { kind: "stage", id, fixing: true, round: 1 });
+    emitLater(1500, {
+      kind: "done",
+      id,
+      result: {
+        revision: null,
+        translation: null,
+        changesZh: [],
+        changesEn: [],
+        answer: null,
+        removed: [],
+        repeated: [],
+        translationMatches: false,
+        diff: [],
+        usage: { inputTokens: FIXCLEAN ? 0 : 3180, outputTokens: FIXCLEAN ? 0 : 96 },
+        durationMs: 1500,
+        missingPackages: [],
+        libraries: [],
+        preambleHere: false,
+        mirrorFix: {
+          lang: "zh",
+          direction: state.direction,
+          engine: "xelatex",
+          before: FIXCLEAN ? 0 : 1,
+          remainingErrors: [],
+          inheritedErrors: [],
+          baselineClean: true,
+          hasPdf: true,
+          rounds: FIXCLEAN ? 0 : 1,
+          diagnosisZh: FIXCLEAN ? [] : ["译文第 17 段的 & 没有转义，TeX 把它当作表格的列分隔符。"],
+          diagnosisEn: FIXCLEAN ? [] : ["The & in paragraph 17 of the translation is not escaped, so TeX reads it as a column separator."],
+          segmentPatches: FIXCLEAN
+            ? []
+            : [
+                {
+                  slotId: "paper.tex#17",
+                  file: "paper.tex",
+                  ordinal: 17,
+                  sourceHash: "9c1f",
+                  sourceLine: req.text.slice(0, req.text.indexOf(original)).split("\n").length,
+                  original,
+                  oldTranslation: bad,
+                  newTranslation: good,
+                  reasonZh: "把 & 写成 \\&。",
+                  reasonEn: "Writes & as \\&.",
+                  diff: roughDiff(bad, good),
+                  warnings: [],
+                  safe: true,
+                },
+              ],
+          preamblePatch: null,
+          translationNotes: [],
+          untranslated: 0,
+        },
+      },
+    });
+    return {
+      id,
+      target: { from: 0, to: 0, text: "", wholeParagraph: false, insert: false },
+      model: `${RELAY.name} · ${RELAY.model}`,
+      skill: "",
+    };
+  },
+  assist_apply_mirror_fix: (a) => {
+    const req = a.request as { patches: { slotId: string; sourceHash: string; original: string }[] };
+    state.mirrorFixes.push(clone(req));
+    return {
+      appliedSegments: req.patches.length,
+      skippedStale: [],
+      revertRecords: req.patches.map((x) => ({ slotId: x.slotId, sourceHash: x.sourceHash, original: x.original, previousTranslation: "" })),
+      previousPreamble: null,
+    };
+  },
+  assist_revert_mirror_fix: (a) => {
+    const req = a.request as { records: unknown[] };
+    state.mirrorFixes.push(clone(req));
+    return req.records.length;
+  },
+  // The whole paper in the background: a paragraph every 250 ms.
+  project_translate_status: () => projectRun,
+  project_translate_start: () => {
+    if (projectRun?.status === "running") return projectRun;
+    const total = 24;
+    const from = projectRun?.status === "stopped" ? projectRun.completedSegments : 9;
+    const view = (status: string, done: number) => ({
+      projectDir: PROJECT_FOLDER,
+      direction: state.home,
+      status,
+      totalFiles: 2,
+      completedFiles: done >= total ? 2 : done > 21 ? 1 : 0,
+      totalSegments: total,
+      completedSegments: done,
+      cachedSegments: 9,
+      failedSegments: 0,
+      currentFile: done >= total ? null : done > 21 ? APPENDIX_FILE : MAIN_FILE,
+      failedFiles: [],
+    });
+    projectRun = view("running", from);
+    clearInterval(projectTimer);
+    projectTimer = setInterval(() => {
+      const done = projectRun!.completedSegments + 1;
+      projectRun = view(done >= total ? "done" : "running", done);
+      if (done >= total) clearInterval(projectTimer);
+      void emit("project-translate", clone(projectRun));
+    }, 250) as unknown as number;
+    return projectRun;
+  },
+  project_translate_stop: () => {
+    clearInterval(projectTimer);
+    if (projectRun?.status === "running") projectRun = { ...projectRun, status: "stopped" };
+    return projectRun;
   },
   assist_check: (a) => {
     const req = a.request as { id: number; revision: string; preamble: string; fit?: boolean };
@@ -1715,12 +1877,27 @@ const handlers: Record<string, (args: Args) => unknown> = {
   save_glossary: (a) => a.entries,
 };
 
+/** `view=`: the titles of the figure and the table in either language. */
+const EXHIBITS: Record<string, string> = {
+  table: "Few-shot node classification accuracy (%) on held-out classes.",
+  "table-zh": "留出类别上的少样本节点分类准确率（%）。",
+  figure: "Construction of the prompt graph.",
+  "figure-zh": "提示图的构建。",
+};
+
 /** A figure or table as the backend finds it. */
 function exhibitOf(view: string, title: string): Exhibit {
   const table = view.startsWith("table");
-  const name = table ? title : `figures/layout.${view === "image" ? "png" : "pdf"}`;
+  const name = table ? title : view.startsWith("figure") ? "figures/prompt_graph.pdf" : `figures/layout.${view === "image" ? "png" : "pdf"}`;
   const mime = view === "image" ? "image/svg+xml" : "application/pdf";
-  const boxes = !table ? [] : view === "table" ? [{ page: 2, left: 135, top: 140, width: 340, height: 51 }] : [{ page: 2, left: 165, top: 188, width: 280, height: 54 }];
+  const zh = /[\u4e00-\u9fff]/.test(title);
+  const boxes = !table
+    ? []
+    : CLEAN
+      ? [zh ? { page: 3, left: 165, top: 138, width: 280, height: 54 } : { page: 3, left: 131, top: 139, width: 348, height: 53 }]
+      : view === "table"
+        ? [{ page: 2, left: 135, top: 140, width: 340, height: 51 }]
+        : [{ page: 2, left: 165, top: 188, width: 280, height: 54 }];
   return { id: ++exhibitId, title, parts: [{ name, mime, boxes }] };
 }
 

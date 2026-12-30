@@ -27,7 +27,7 @@ BiWrite 是一个中英双语的论文写作桌面编辑器。左侧编写正文
 
 图文说明书先按一篇论文从模板到投稿的顺序介绍完整写作流程，再逐步介绍每项功能：[使用说明（PDF）](docs/manual/BiWrite-Manual-zh.pdf)。软件工具栏的「说明书」按钮会在 GitHub 上打开它。
 
-![左侧写英文，右侧对照中文](docs/images/zh/editor.jpg)
+![左侧栏、LaTeX 源码、PDF 与写作助手，一张图和一个表各在单独的窗口中打开](docs/images/zh/overview.jpg)
 
 ## 目录
 
@@ -125,7 +125,7 @@ LaTeX 功能需要 TeX 发行版：macOS 用 MacTeX，Windows 和 Linux 用 TeX 
 * **查看图和表**：点大纲中的图或表，或者点文件树里的图片，它会在单独的窗口中打开。这个窗口保持在主窗口上方，主窗口可以继续编辑。每张图和每个表各有一个窗口，前四个依次放在正文区域的四角，互不遮挡，也不挡住大纲，可以同时对照，例如两张图和两个表，或者同一个表的中英文版本。再点已经打开的一项时，它的窗口回到最前面。最多同时打开 8 个，之后使用最早打开的那个窗口。单张图片直接显示图片文件，表格、TikZ 图和由多张图片组成的图取自编译好的 PDF，没有编译过时先编译，完成后自动显示。按住 `⌘`（Windows 为 `Ctrl`）滚动可以缩放。点右上角的「放回主窗口」，或者在**设置**中取消「点击图和表时弹出窗口」，之后在主窗口右侧显示。按住 `⌘` 或 `Ctrl` 点文件树里的图片，在文件夹中显示它。
 * Markdown 文件没有文件树，大纲显示它的各级标题。
 
-![同一个表的英文版和中文版各在一个窗口中打开](docs/images/zh/exhibit.jpg)
+![同一张表和同一张图的英文版与中文版，各在一个窗口中打开](docs/images/zh/exhibit.jpg)
 
 左侧栏的宽度和上下两部分的高度可以拖动，双击分隔线恢复默认。
 
@@ -299,7 +299,7 @@ then covers every feature step by step:
 [User guide (PDF)](docs/manual/BiWrite-Manual-en.pdf). The **Guide** button in
 the toolbar opens it on GitHub.
 
-![Writing in English with the Chinese beside it](docs/images/en/editor.jpg)
+![The sidebar, the LaTeX source, the PDF and the writing assistant, with a figure and a table open in windows of their own](docs/images/en/overview.jpg)
 
 ## Contents
 
@@ -469,7 +469,7 @@ The first button of the toolbar or `⌘⇧E` (Ctrl+Shift+E) opens the sidebar.
   place of the text you edit.
 * A Markdown file has no file tree, and the outline shows its headings.
 
-![A table in English and in Chinese, each in a window of its own](docs/images/en/exhibit.jpg)
+![A table and a figure in English and in Chinese, each in a window of its own](docs/images/en/exhibit.jpg)
 * **Figures and tables.** A click on one in the outline, or on a picture in
   the file tree, opens it in a window of its own. The window stays above the
   main one, where you can go on editing. Each figure and table has its own

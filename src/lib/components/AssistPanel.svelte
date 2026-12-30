@@ -406,6 +406,7 @@
     border-bottom: 1px solid var(--rule);
   }
   .actions {
+    container-type: inline-size;
     display: flex;
     flex-wrap: wrap;
     padding: 2px;
@@ -423,6 +424,14 @@
     color: var(--muted);
     cursor: pointer;
     white-space: nowrap;
+  }
+  /* The seven English names in two rows, also in the narrowest dock. */
+  @container (max-width: 350px) {
+    :global(:root:lang(en)) .mode {
+      padding: 2px 2px 4px;
+      font-size: 12.5px;
+      letter-spacing: 0.02em;
+    }
   }
   .mode.on {
     background: var(--ink);

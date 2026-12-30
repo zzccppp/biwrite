@@ -365,8 +365,8 @@
     transform: translate(-50%, -50%);
     width: min(1180px, 96vw);
     height: min(720px, 90vh);
-    display: grid;
-    grid-template-rows: auto auto 1fr auto;
+    display: flex;
+    flex-direction: column;
     background: var(--paper);
     border: 1px solid var(--rule-strong);
     border-radius: 6px;
@@ -501,6 +501,8 @@
     flex: 1;
   }
   .table {
+    /* The free height is the table's, with or without the row of purposes. */
+    flex: 1 1 0;
     overflow: auto;
     padding: 0 16px 8px;
     min-height: 0;

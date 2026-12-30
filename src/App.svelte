@@ -3313,7 +3313,7 @@
   }
   /* The room left after the last paragraph follows the shorter pane. */
   .target.exhibited .right {
-    --tail: 45cqh;
+    --tail: max(0px, min(45cqh, 100cqh - 36px));
     container-type: size;
   }
   .right {

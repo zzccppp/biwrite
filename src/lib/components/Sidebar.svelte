@@ -320,12 +320,14 @@
   section.fixed { flex-grow: 0; flex-shrink: 0; }
   section.closed { flex: none; }
   .closed > :global(.tree), .closed .empty { display: none; }
+  /* What does not fit beside the title goes to a second row, in any font. */
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     flex: none;
     background: var(--chrome);
-    height: 32px;
+    min-height: 32px;
     padding: 0 7px;
     border-bottom: 1px solid var(--rule);
   }
@@ -341,10 +343,8 @@
     display: flex;
     align-items: center;
     gap: 3px;
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    height: 100%;
+    flex: 1 0 auto;
+    height: 31px;
     font-weight: 600;
     font-size: 13px;
     white-space: nowrap;
@@ -382,6 +382,7 @@
   .scope {
     display: flex;
     flex: none;
+    margin: 3px 0 3px auto;
     border: 1px solid var(--rule);
     border-radius: 5px;
     padding: 1px;
@@ -393,7 +394,7 @@
     :global(:root:lang(en)) .scope button { font-size: 11px; padding: 2px 3px; }
     .lang { margin-right: 2px; }
   }
-  @container (max-width: 218px) {
+  @container (max-width: 232px) {
     .scope button { padding: 1px 3px; }
     .lang { min-width: 20px; padding: 1px 2px; }
     :global(:root:lang(en)) .scope button { font-size: 11px; padding: 2px 1px; }
